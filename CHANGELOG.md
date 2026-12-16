@@ -10,6 +10,11 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-16
+
+A patch: nats-server 2.15.4 and Go 1.27.5, which fixes four standard-library
+vulnerabilities. Nothing to change in the agent's config.
+
 ### Changed
 
 - **The embedded leaf node is nats-server 2.15.4,** and nkeys and jwt move to
@@ -880,7 +885,8 @@ Summarising the state at first tag rather than the path to it:
 - Releases are cut by goreleaser from a pushed `v*` tag. The makefile remains for
   local and development builds.
 
-[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/stone-age-io/agent/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/stone-age-io/agent/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/stone-age-io/agent/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/stone-age-io/agent/compare/v0.8.0...v0.9.0
