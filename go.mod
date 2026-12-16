@@ -1,6 +1,6 @@
 module github.com/stone-age-io/agent
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/go-co-op/gocron/v2 v2.23.2

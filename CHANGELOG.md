@@ -17,6 +17,10 @@ that period, and this file starts where the versioned releases do.
   (ML-DSA) keys, but the agent makes none. A subscribe permission with a `*`
   token no longer admits a subscription ending in `>`, which it never should
   have.
+- **Built with Go 1.27.5,** which fixes standard-library vulnerabilities in
+  `net/http`, its HTTP/2 code and `mime/multipart` (GO-2026-7039, -7049,
+  -7051, -7052). The embedded NATS server and the observe endpoint both
+  reach the affected code.
 
 ## [0.11.0] - 2026-11-20
 
