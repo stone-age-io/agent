@@ -10,6 +10,14 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+### Changed
+
+- **The embedded leaf node is nats-server 2.15.4,** and nkeys and jwt move to
+  0.5.1 and 2.9.1 with it. Keys stay Ed25519: 2.15.4 accepts post-quantum
+  (ML-DSA) keys, but the agent makes none. A subscribe permission with a `*`
+  token no longer admits a subscription ending in `>`, which it never should
+  have.
+
 ## [0.11.0] - 2026-11-20
 
 Device-held keys: a Thing whose NATS identity or Nebula host was made with
