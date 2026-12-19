@@ -37,7 +37,10 @@ mechanism with a specific meaning here, and it is the one
 [rejected for the upstream direction](#what-stays-exactly-as-it-is) — keeping
 the two words apart is worth the pedantry.
 
-## Prerequisite: the twin does not currently run
+## Prerequisite: the twin did not run
+
+*Fixed by [Staging](#staging) step 1. This section records the state the
+design started from.*
 
 `internal/agent/edge.go:edgeConfig()` never sets `HubDomain`, and nothing else
 does either. The only producer is `platform.Client.LeafConfig()`, called by the
@@ -103,8 +106,8 @@ One comparison at config load. That is the entire safety cost of the feature,
 and it is worth paying attention to precisely because it is the only thing
 standing where a compiler used to.
 
-CLAUDE.md's note should be restated to match: the rule was never "there are
-exactly two buckets", it was "no bucket has two writers".
+The rule was never "there are exactly two buckets", it was "no bucket has two
+writers", and the repository's contributor notes now say it that way.
 
 ## Who creates what
 

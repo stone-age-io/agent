@@ -9,7 +9,7 @@ A lightweight, NATS-native management and observability agent for **Windows**, *
 Agent is a purpose-built system management tool that provides remote management and observability for server infrastructure through a secure, lightweight agent.
 
 **Key Principles:**
-- **Lightweight**: <50MB RAM, <1% CPU usage
+- **Lightweight**: a target of under 50 MB RAM and under 1% CPU for the agent alone; the Nebula overlay and an embedded leaf server add to it
 - **Secure**: TLS for NATS, allowlisted services/commands/log paths, and no inbound management API — nothing can tell this agent to do anything except over its own authenticated NATS connection
 - **Simple**: Do one thing well
 - **Extensible**: PowerShell/Bash scripts for custom functionality

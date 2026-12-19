@@ -101,6 +101,13 @@ Set the environment variable before starting the agent:
 [Environment]::SetEnvironmentVariable("AGENT_PLATFORM_PASSWORD", "your-password", "Machine")
 ```
 
+Any local process can read a machine-level environment variable. Remove it
+once the agent has started and signed in, unless the device is often offline
+for more than a week:
+```powershell
+[Environment]::SetEnvironmentVariable("AGENT_PLATFORM_PASSWORD", $null, "Machine")
+```
+
 See **[Platform Credentials Guide](credentials.md)** for full setup details, including removing the password after the first boot.
 
 ---
@@ -212,7 +219,8 @@ commands:
 ```
 
 **Security note**: A request must match an entry exactly, apart from
-whitespace, and the entry as you wrote it is what runs. Be specific!
+whitespace, and the entry as you wrote it is what runs. Be specific! Each
+entry runs with `powershell.exe -Command`, so pipelines work in it.
 
 ### Log File Paths
 

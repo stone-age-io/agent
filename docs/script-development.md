@@ -52,7 +52,12 @@ These requests are refused:
 - A name that isn't a regular file directly inside the scripts directory
 
 Scripts take no arguments. That's deliberate: arguments are where injection
-lives. If you need a variant, write a second script.
+lives. If you need a variant, write a second script. A PowerShell `param()`
+block still works for defaults, because nothing ever overrides them.
+
+The reply's `output` is what the script wrote to stdout followed by what it
+wrote to stderr. Anything a script prints to stderr, such as `set -x` tracing,
+ends up after its JSON.
 
 ---
 
@@ -79,14 +84,15 @@ $result | ConvertTo-Json -Compress
 ```bash
 #!/bin/bash
 
-echo "{
-  \"status\": \"success\",
-  \"data\": {
-    \"cpu_count\": $(nproc),
-    \"memory_gb\": $(free -g | awk '/Mem:/{print $2}')
-  }
-}"
+jq -cn --argjson cpus "$(nproc)" --argjson mem "$(free -g | awk '/Mem:/{print $2}')" \
+  '{status: "success", data: {cpu_count: $cpus, memory_gb: $mem}}'
 ```
+
+**Build JSON with a tool, not with `echo`.** A value that holds a quote, a
+backslash or a newline, which command output often does, makes hand-built JSON
+invalid. PowerShell has `ConvertTo-Json`. In a shell script use `jq`
+(`apt install jq`, `pkg install jq` on FreeBSD); its `--arg` escapes a string
+for you. The examples below use it wherever a value comes from command output.
 
 ### 2. Handle Errors Gracefully
 
@@ -113,10 +119,10 @@ catch {
 #!/bin/bash
 
 if result=$(some_command 2>&1); then
-    echo "{\"status\":\"success\",\"data\":\"$result\"}"
+    jq -cn --arg r "$result" '{status: "success", data: $r}'
     exit 0
 else
-    echo "{\"status\":\"error\",\"error\":\"$result\"}"
+    jq -cn --arg r "$result" '{status: "error", error: $r}'
     exit 1
 fi
 ```
@@ -158,11 +164,15 @@ Scripts should work with standard tools:
 $password = "secret123"
 ```
 
-**Do:**
+**Do:** read the secret from a file only the agent's account can read, kept
+outside the scripts directory:
 ```powershell
-# GOOD: Reference secure storage
-$cred = Get-Credential -UserName "app" -Message "Enter password"
+# GOOD: C:\ProgramData\Agent\Secrets\app.txt, readable by SYSTEM and Administrators only
+$password = Get-Content "C:\ProgramData\Agent\Secrets\app.txt" -Raw
 ```
+
+`Get-Credential` prompts for input, and a script the agent runs has no one to
+answer it.
 
 ---
 
@@ -253,9 +263,8 @@ catch {
 # Get-SQLDatabaseSizes.ps1
 # Returns database sizes for SQL Server
 
-param(
-    [string]$ServerInstance = "localhost"
-)
+# The agent passes no arguments. For another instance, copy the script.
+$ServerInstance = "localhost"
 
 try {
     $query = @"
@@ -317,7 +326,7 @@ if [ $? -eq 0 ]; then
     # Wrap in array
     echo "{\"status\":\"success\",\"containers\":[${containers//$'\n'/,}]}"
 else
-    echo "{\"status\":\"error\",\"error\":\"$containers\"}"
+    jq -cn --arg r "$containers" '{status: "error", error: $r}'
     exit 1
 fi
 ```
@@ -363,8 +372,9 @@ echo "{\"status\":\"success\",\"certificates\":$results}"
 # get-postgres-stats.sh
 # Get PostgreSQL database statistics
 
-DB_NAME="${1:-postgres}"
-DB_USER="${2:-postgres}"
+# The agent passes no arguments. For another database, copy the script.
+DB_NAME="postgres"
+DB_USER="postgres"
 
 query="SELECT 
     datname as database,
@@ -376,10 +386,11 @@ WHERE datname NOT IN ('template0', 'template1');"
 if result=$(psql -U "$DB_USER" -d "$DB_NAME" -t -A -F'|' -c "$query" 2>&1); then
     # Convert psql output to JSON
     echo -n '{"status":"success","databases":['
-    echo "$result" | awk -F'|' 'NR>1{printf "%s{\"name\":\"%s\",\"size\":\"%s\",\"connections\":%d}", (NR>2?",":""), $1, $2, $3}'
+    # psql -t prints no header, so every line is a database
+    echo "$result" | awk -F'|' 'NF{printf "%s{\"name\":\"%s\",\"size\":\"%s\",\"connections\":%d}", (n++?",":""), $1, $2, $3}'
     echo ']}'
 else
-    echo "{\"status\":\"error\",\"error\":\"$result\"}"
+    jq -cn --arg r "$result" '{status: "error", error: $r}'
     exit 1
 fi
 ```
@@ -398,7 +409,7 @@ fi
 pools=$(zpool list -H -o name 2>&1)
 
 if [ $? -ne 0 ]; then
-    echo "{\"status\":\"error\",\"error\":\"$pools\"}"
+    jq -cn --arg r "$pools" '{status: "error", error: $r}'
     exit 1
 fi
 
@@ -445,7 +456,7 @@ if [ $? -eq 0 ]; then
     
     echo ']}'
 else
-    echo "{\"status\":\"error\",\"error\":\"$jails\"}"
+    jq -cn --arg r "$jails" '{status: "error", error: $r}'
     exit 1
 fi
 ```
@@ -519,26 +530,36 @@ before it was killed.
 
 ### 1. Input Validation
 
-**Never trust input:**
+Scripts take no arguments, so a caller cannot hand one anything. The risk is
+in what a script reads: a file, an environment variable, another command's
+output. Never run what it reads as code:
 ```powershell
-# BAD: Unsafe
-param([string]$Input)
-Invoke-Expression $Input  # DANGEROUS!
+# BAD: a file's contents become code
+Invoke-Expression (Get-Content "C:\Temp\task.txt" -Raw)
 
-# GOOD: Safe
-param([string]$ServiceName)
-if ($ServiceName -match '^[a-zA-Z0-9_-]+$') {
-    Get-Service $ServiceName
+# GOOD: a file's contents are data, checked before use
+$name = (Get-Content "C:\ProgramData\Agent\service-name.txt" -Raw).Trim()
+if ($name -match '^[a-zA-Z0-9_-]+$') {
+    Get-Service $name
 }
 ```
 
-### 2. Script Signing (Optional)
+### 2. Who Can Write the Scripts Directory
 
-**Windows:**
+Anyone who can put a file in `commands.scripts_directory` can have the agent
+run it as root or LocalSystem. Script signing does not help: the agent starts
+PowerShell with `-ExecutionPolicy Bypass`, so Windows does not check
+signatures on agent scripts. Control who can write the directory instead:
+
+**Windows:** SYSTEM and Administrators only
 ```powershell
-# Sign script with certificate
-$cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert
-Set-AuthenticodeSignature -FilePath "Get-Updates.ps1" -Certificate $cert
+icacls "C:\ProgramData\Agent\Scripts" /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F"
+```
+
+**Linux and FreeBSD:** owned by root, writable by root only
+```bash
+sudo chown -R root:root /opt/agent/scripts   # root:wheel on FreeBSD
+sudo chmod -R go-w /opt/agent/scripts
 ```
 
 ### 3. Least Privilege
@@ -585,7 +606,8 @@ catch {
 **Bash:**
 ```bash
 set -e  # Exit on error
-trap 'echo "{\"status\":\"error\",\"error\":\"Script failed at line $LINENO\"}"' ERR
+fail() { jq -cn --arg l "$1" '{status: "error", error: ("Script failed at line " + $l)}'; }
+trap 'fail $LINENO' ERR
 ```
 
 ### 3. Logging
@@ -652,8 +674,8 @@ Write-Verbose "Checking service status..."
 
 **Bash:**
 ```bash
-set -x  # Enable debug mode
-echo "Checking service status..." >&2  # Stderr for debugging
+set -x  # Enable debug mode: the trace goes to stderr
+echo "Checking service status..." >&2
 ```
 
 ### Check Agent Logs

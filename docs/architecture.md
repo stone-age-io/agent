@@ -5,58 +5,34 @@ Understanding the design and components of the agent platform.
 ## System Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                    Control Plane                         │
+┌──────────────────────────────────────────────────────────┐
+│  Control Plane (stone-age, PocketBase)                   │
+│  - Organizations, Things, Locations                      │
+│  - NATS accounts and users (pb-nats)                     │
+│  - Nebula CAs and hosts (pb-nebula)                      │
+└──────────────────┬───────────────────────────────────────┘
+                   │ HTTPS, outbound from the agent:
+                   │ credentials, Nebula config, leaf config
+┌──────────────────▼───────────────────────────────────────┐
+│  Data Plane: NATS (+ JetStream), Nebula                  │
 │                                                          │
-│  ┌──────────────────────────────────────────────────┐  │
-│  │              PocketBase                           │  │
-│  │  - User management                                │  │
-│  │  - Tenant management                             │  │
-│  │  - Device registration                           │  │
-│  │  - Configuration management                      │  │
-│  │  - NATS JWT generation (pb-nats)                │  │
-│  └──────────────────────────────────────────────────┘  │
-└──────────────────┬──────────────────────────────────────┘
-                   │
-                   │ REST API / Web UI
-                   │
-┌──────────────────▼──────────────────────────────────────┐
-│                    Data Plane                            │
-│                                                          │
-│  ┌──────────────────────────────────────────────────┐  │
-│  │                   NATS                            │  │
-│  │  ┌────────────────────────────────────────────┐ │  │
-│  │  │  Account: Tenant A                         │ │  │
-│  │  │  - devices.*                               │ │  │
-│  │  │  - agents.*                                │ │  │
-│  │  └────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────┐ │  │
-│  │  │  Account: Tenant B                         │ │  │
-│  │  │  - devices.*                               │ │  │
-│  │  │  - agents.*                                │ │  │
-│  │  └────────────────────────────────────────────┘ │  │
-│  │                                                   │  │
-│  │  + JetStream (durable telemetry storage)        │  │
-│  └──────────────────────────────────────────────────┘  │
-└──────────────────┬──────────────────────────────────────┘
-                   │
-                   │ NATS Protocol (4222)
-                   │
-┌──────────────────▼──────────────────────────────────────┐
-│                      Edge                                │
-│                                                          │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐    │
-│  │   Agent     │  │   Agent     │  │   Agent     │    │
-│  │  (Windows)  │  │   (Linux)   │  │  (FreeBSD)  │    │
-│  │             │  │             │  │             │    │
-│  │ - Metrics*  │  │ - Metrics*  │  │ - Metrics*  │    │
-│  │ - Commands  │  │ - Commands  │  │ - Commands  │    │
-│  │ - Services  │  │ - Services  │  │ - Services  │    │
-│  └─────────────┘  └─────────────┘  └─────────────┘    │
-│                                                          │
-│  * Metrics: Built-in (gopsutil)                          │
+│   Account: Organization A        Account: Organization B │
+│   - agents.<code>.…              - agents.<code>.…       │
+│   - the org's other subjects     - the org's other …     │
+└──────────────────▲───────────────────────────────────────┘
+                   │ NATS, outbound from the agent
+┌──────────────────┴───────────────────────────────────────┐
+│  Edge                                                    │
+│   Agent (Windows)   Agent (Linux)   Agent (FreeBSD)      │
+│   - metrics (gopsutil), commands, services               │
+│   - optionally: Nebula host, NATS leaf node, KV sync     │
 └──────────────────────────────────────────────────────────┘
 ```
+
+Each organization on the platform is one NATS account, so `agents.<code>.…`
+in one organization never meets the same subject in another. The platform's
+[Architecture](https://github.com/stone-age-io/platform-docs/blob/main/docs/architecture.md) page covers
+the Control Plane and the Data Plane; this page covers the agent.
 
 ---
 
@@ -145,14 +121,15 @@ the first.
 
 1. **Multi-Tenancy via Accounts**
    ```
-   Account: tenant-abc
-     └─ Subject Namespace: agents.*, devices.*
-     
-   Account: tenant-xyz  
-     └─ Subject Namespace: agents.*, devices.*
+   Account: organization-a
+     └─ agents.<code>.…, and the organization's other subjects
+
+   Account: organization-b
+     └─ agents.<code>.…, and the organization's other subjects
    ```
-   
-   Tenants cannot see each other's messages (cryptographically isolated).
+
+   Organizations cannot see each other's messages: each account is a closed
+   subject namespace, signed by the platform's NATS operator.
 
 2. **Communication Patterns**
    
@@ -170,9 +147,8 @@ the first.
    Publish: agents.device-123.telemetry.system
    Payload: {"code":"device-123","location":"hq","cpu_usage_percent":15.2,"memory_free_gb":8.5,"memory_total_gb":16.0,"memory_used_percent":46.88,...,"ts":"..."}
    ```
-   - Asynchronous
+   - Published asynchronously; JetStream acknowledges each message
    - Durable (stored in JetStream)
-   - Fire-and-forget
    - Self-describing: every payload carries `code`, `location`, and `ts`
 
    **Heartbeat** (Core NATS Publish):
@@ -204,26 +180,23 @@ the first.
 
 ---
 
-### PocketBase (Control Plane)
+### The platform (Control Plane)
 
-**Purpose**: Configuration and orchestration
+**Purpose**: Identity, inventory and credentials
 
-**Responsibilities:**
-- User authentication and authorization
-- Tenant/organization management
-- Device registration and credential issuance
-- Configuration storage and distribution
-- Rule-based message routing (via rule-router)
+The agent talks to the platform only over HTTPS, and only as itself: a Thing
+that signs in to the `things` collection. What it uses:
 
-**Integration Points:**
-- **pb-nats**: Dynamic NATS JWT generation tied to PocketBase users/tenants
-- **pb-tenancy**: Multi-tenant organization hierarchy
-- **rule-router**: Routes NATS messages based on rules stored in PocketBase
+- **Its own record**, its linked NATS user (`creds_file`, or `jwt` and
+  `public_key` for a device-held key) and its linked Nebula host
+- **`POST /api/me/nats-creds/rotate`** for `cmd.rotate_creds`
+- **`POST /api/me/keys`** to enroll a device-held key
+- **`GET /api/me/leaf-config`** and **`GET /api/me/account-jwt`** on a gateway
 
-**Technology:**
-- **Framework**: PocketBase (Go)
-- **Database**: SQLite (embedded)
-- **API**: REST + Realtime subscriptions
+The platform never calls the agent, and it is not on the agent's NATS path:
+commands come from whoever holds a NATS credential allowed to send them. The
+platform's [stable surfaces](https://github.com/stone-age-io/platform-docs/blob/main/docs/stability.md)
+list what the agent reads by name.
 
 ---
 
@@ -335,36 +308,30 @@ renewed by every sync. See **[Platform Credentials](credentials.md)**.
 
 ### 2. Service Control (Command)
 
+Commands go straight over NATS. The caller is anyone whose NATS credential may
+publish to the agent's command subject: a console widget on the browser's own
+connection, the `nats` CLI, or a rule. NATS permissions decide who may ask; the
+agent's allowlists decide what it will do.
+
 ```
 ┌──────────┐
-│Dashboard │ User clicks "Restart nginx"
+│ Console  │ User clicks "Restart nginx" on a widget
 └────┬─────┘
-     │ 1. POST /api/devices/123/command
-     ▼
-┌────────────┐
-│ PocketBase │ 2. Validate permissions
-└────┬───────┘
-     │ 3. NATS request
+     │ 1. NATS request, with the user's own credential
      │    agents.device-123.cmd.service
      │    {"action":"restart","service_name":"nginx"}
      ▼
 ┌─────────┐
-│  NATS   │ 4. Route to device
+│  NATS   │ 2. Checks the caller's publish permission, routes to the device
 └────┬────┘
-     │ 5. Deliver message
      ▼
 ┌─────────┐
-│  Agent  │ 6. Validate whitelist
-└────┬────┘    7. Execute: systemctl restart nginx
-     │ 8. Return response
-     ▼         {"status":"success","result":"..."}
-┌─────────┐
-│  NATS   │ 9. Reply back
-└────┬────┘
-     │
+│  Agent  │ 3. Checks allowed_services
+└────┬────┘ 4. Runs: systemctl restart nginx
+     │      5. Replies {"status":"success","result":"..."}
      ▼
 ┌──────────┐
-│Dashboard │ 10. Display result to user
+│ Console  │ 6. Shows the result
 └──────────┘
 ```
 
@@ -393,9 +360,9 @@ answers `NotInstalled` rather than an error.
      │    {"command":"Get-DiskSpace.ps1"}
      ▼
 ┌─────────┐
-│  Agent  │ 2. Validate script exists
-└────┬────┘    3. Check whitelist/scripts_directory
-     │ 4. Execute PowerShell script
+│  Agent  │ 2. A bare file name: is it a file directly in scripts_directory?
+└────┬────┘    (Otherwise: is it an allowed_commands entry?)
+     │ 3. Run the file with powershell.exe -File, no shell parsing the request
      │    C:\ProgramData\Agent\Scripts\Get-DiskSpace.ps1
      ▼
 ┌────────────┐
@@ -458,6 +425,11 @@ credential is fixed.
   glob patterns, but the request must equal a file a pattern names
 - Scripts are requested by bare filename only, and the caller's string never
   reaches a shell
+- An `allowed_commands` entry is a shell command line: it runs through
+  `/bin/bash -c` on Linux, `/bin/sh -c` on FreeBSD and
+  `powershell.exe -Command` on Windows. The entry is written by whoever
+  writes the config file, so pipes and redirection in it are fine; the
+  request only chooses which entry runs
 
 ### 2. Data Flow Security
 
@@ -475,8 +447,13 @@ credential is fixed.
   one case where devices connect *in*
 
 **At Rest:**
-- Credentials stored with restricted permissions
-- Configuration files readable only by agent user
+- `.creds`, the session file and device-held keys are written 0600
+- Keep `config.yaml` readable by root only (0600 on Linux and FreeBSD). It can
+  hold a NATS token or password (`token` and `userpass` auth) and
+  `observability.metrics_token`
+- The platform password is not in the config file; see
+  [Platform Credentials](credentials.md) for where to keep it, and for
+  removing it after the first start
 - Logs rotated and size-limited
 
 ### 3. Principle of Least Privilege
@@ -493,39 +470,21 @@ credential is fixed.
 
 ## Scalability
 
-### Horizontal Scaling
+**The agent does not coordinate with other agents.** Each one is an
+independent NATS client with its own subjects, so a fleet grows by adding
+agents; what has to scale is the NATS server or cluster they connect to.
 
-**NATS Cluster:**
-```
-┌─────────┐   ┌─────────┐   ┌─────────┐
-│ NATS-1  │◄──┤ NATS-2  ├──►│ NATS-3  │
-└─────────┘   └─────────┘   └─────────┘
-     ▲             ▲             ▲
-     │             │             │
-   Agents       Agents        Agents
-```
+- Run 3 or 5 NATS nodes for high availability, and give every agent all of
+  their URLs, so it fails over on its own
+- Replicate the telemetry stream (`replicas: 3`) if it must survive a node
+- Each agent holds a handful of subscriptions: its command subjects and nine
+  for service discovery. Size the role's `max_subscriptions` for that
 
-- 3-5 node NATS cluster for high availability
-- Agents connect to any node (automatic failover)
-- JetStream replication for durability
-
-**Agent Distribution:**
-- Each agent is independent (no coordination)
-- 1 agent per managed system
-- Tested: 10,000+ agents per NATS cluster
-
-### Vertical Scaling
-
-**Agent Resource Usage:**
-- CPU: <1% typical, <5% during metrics scrape
-- Memory: 30-50MB typical
-- Network: ~1KB/minute telemetry (compressed)
-- Disk: Minimal (logs only, with rotation)
-
-**NATS Server:**
-- CPU: Scales with message rate
-- Memory: ~1-2MB per 10,000 subscriptions
-- Tested: 100K+ messages/second per node
+**Resource use.** The design target is under 50 MB of memory and under 1% CPU
+for the agent alone. The embedded Nebula overlay and an embedded leaf server
+add to that, and nothing here is a measured figure for them. Measure on your
+own hardware with the agent's `/metrics` (`process_resident_memory_bytes`)
+or `cmd.health` (`agent.memory_usage_mb`).
 
 ---
 
@@ -700,8 +659,8 @@ What it does and does not tell you:
 ### 1. Single Tenant (Simple)
 
 ```
-PocketBase + NATS (single instance)
-└─ Single NATS account
+Control Plane + NATS (single instance)
+└─ One organization, one NATS account
    └─ All agents in one namespace
 ```
 
@@ -710,7 +669,7 @@ PocketBase + NATS (single instance)
 ### 2. Multi-Tenant (MSP)
 
 ```
-PocketBase + NATS Cluster
+Control Plane + NATS Cluster
 ├─ Account: Customer A
 │  └─ agents.* (isolated)
 ├─ Account: Customer B
@@ -721,22 +680,18 @@ PocketBase + NATS Cluster
 
 **Use Case:** MSPs managing multiple customer environments
 
-### 3. Hierarchical (Enterprise)
+### 3. Sites with gateways
 
 ```
-PocketBase (regional)
-├─ NATS Cluster US-East
-│  ├─ Account: Prod
-│  └─ Account: Staging
-├─ NATS Cluster US-West
-│  ├─ Account: Prod
-│  └─ Account: Staging
-└─ NATS Cluster EU
-   ├─ Account: Prod
-   └─ Account: Staging
+Control Plane + NATS cluster (hub)
+└─ Account: Customer A
+   ├─ Site 1: gateway agent hosting a leaf node
+   │  └─ agents on the site's LAN connect to the leaf
+   └─ Site 2: gateway agent hosting a leaf node
 ```
 
-**Use Case:** Global enterprises with regional compliance requirements
+**Use Case:** sites that must keep working through a WAN outage. See
+[Leaf Nodes](leaf-node.md).
 
 ---
 
@@ -787,15 +742,29 @@ defer cc.Stop()
 
 ### 3. Rule Router Integration
 
-Route messages based on content:
+[rule-router](https://github.com/skeeeon/rule-router) can act on telemetry.
+A rule that raises an alert when CPU use is high:
 
 ```yaml
-# PocketBase rule
-- match: "cpu_usage_percent > 90"
-  action: 
-    - publish: "alerts.high-cpu"
-    - webhook: "https://alerts.example.com/cpu"
+- trigger:
+    nats:
+      subject: "agents.*.telemetry.system"
+  conditions:
+    operator: and
+    items:
+      - field: "{cpu_usage_percent}"
+        operator: gt
+        value: 90
+  action:
+    nats:
+      subject: "alerts.{code}.evt.high_cpu"   # a stream must cover alerts.*.evt.>
+      payload: |
+        {"code": "{code}", "cpu_usage_percent": {cpu_usage_percent}, "ts": "{@timestamp()}"}
 ```
+
+The trigger is a JetStream consumer on the telemetry stream, and the action
+waits for a stream to acknowledge the alert. Add a `throttle` so a busy box
+does not raise one alert per sample; see the rule-router documentation.
 
 ---
 

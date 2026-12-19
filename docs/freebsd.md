@@ -88,10 +88,11 @@ The `platform:` block is top level because three subsystems read it: this
 credential lifecycle, the [Nebula config source](nebula.md), and the
 [leaf bootstrap](leaf-node.md).
 
-Set the environment variable before starting the agent:
+Set the password before starting the agent. Keep it in the service's own rc
+file, readable by root only, not in `/etc/rc.conf`, which every user can read:
 ```bash
-# Add to /etc/rc.conf or service environment
-sudo sysrc agent_env="AGENT_PLATFORM_PASSWORD=your-password"
+sudo sysrc -f /etc/rc.conf.d/agent agent_env="AGENT_PLATFORM_PASSWORD=your-password"
+sudo chmod 600 /etc/rc.conf.d/agent
 ```
 
 See **[Platform Credentials Guide](credentials.md)** for full setup details, including removing the password after the first boot.
@@ -374,7 +375,7 @@ sudo tail -50 /var/log/agent/agent.log
    ls -la /var/log/agent/
    
    # Fix permissions
-   sudo chmod 644 /usr/local/etc/agent/config.yaml
+   sudo chmod 600 /usr/local/etc/agent/config.yaml   # it can hold a NATS token or password
    sudo chmod 755 /var/log/agent
    ```
 

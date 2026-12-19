@@ -93,15 +93,22 @@ The thing's password is read from an environment variable, never stored in the c
 
 ### Linux (systemd)
 
+Keep the password in a file only root can read:
+
 ```bash
+sudo install -m 0600 /dev/null /etc/agent/agent.env
+echo 'AGENT_PLATFORM_PASSWORD=your-password-here' | sudo tee /etc/agent/agent.env >/dev/null
 sudo systemctl edit agent
 ```
 
 Add:
 ```ini
 [Service]
-Environment="AGENT_PLATFORM_PASSWORD=your-password-here"
+EnvironmentFile=/etc/agent/agent.env
 ```
+
+Not `Environment=`: a drop-in file is world-readable, and any local user can
+read `Environment=` values with `systemctl show agent`.
 
 Then reload and restart:
 ```bash
@@ -118,14 +125,21 @@ sudo systemctl restart agent
 [Environment]::SetEnvironmentVariable("AGENT_PLATFORM_PASSWORD", "your-password-here", "Machine")
 ```
 
+Any local process can read a machine-level variable, so remove it after the
+first start ([After the first boot](#after-the-first-boot)).
+
 ```powershell
 Restart-Service agent
 ```
 
 ### FreeBSD
 
+Keep it in the service's own rc file, readable by root only. `/etc/rc.conf` is
+readable by every user:
+
 ```bash
-sudo sysrc agent_env="AGENT_PLATFORM_PASSWORD=your-password-here"
+sudo sysrc -f /etc/rc.conf.d/agent agent_env="AGENT_PLATFORM_PASSWORD=your-password-here"
+sudo chmod 600 /etc/rc.conf.d/agent
 ```
 
 ```bash
@@ -197,6 +211,8 @@ Empty request body. The agent asks the platform to re-mint its credential (`POST
 
 **Rotation is not revocation.** The previous credential stays valid until it expires or an operator revokes it on the platform (the `revoke` field on the NATS identity). Rotating after a suspected compromise does not lock the old credential out.
 
+**Revoke is for a leaked `.creds` file, not a compromised device.** A Revoke issues the replacement to whoever can sign in as the Thing, and on a compromised device that includes the attacker, who holds the agent's session file. Deactivate the Thing first, then set a new password, reactivate, and Revoke: the platform's [Authorization §4.4](https://github.com/stone-age-io/platform-docs/blob/main/docs/authorization.md#44-a-leaked-credential-or-a-compromised-device) has the steps.
+
 ### Recovering a revoked device
 
 No manual step is needed on the device itself. The sync path never touches NATS, so it keeps working while the NATS connection does not:
@@ -228,7 +244,7 @@ One rule decides what the agent does at every sync:
 | something else | stops, with an error saying an owner or admin enrolled a different key |
 
 - **First boot** enrolls before the first `.creds` is written, so the startup sync is the only step.
-- **Revoke on the platform** empties the key. On its next sync the agent makes and enrolls a **new** one; it never re-sends the revoked key, which the platform refuses anyway. If the device itself is compromised, reset the Thing's password on the platform too: whoever can sign in as the Thing enrolls the next key.
+- **Revoke on the platform** empties the key. On its next sync the agent makes and enrolls a **new** one; it never re-sends the revoked key, which the platform refuses anyway. If the device itself is compromised, a Revoke is not enough: whoever can sign in as the Thing enrolls the next key. Deactivate the Thing first (see above).
 - **Lost the key file?** The platform still has a key this device cannot use. Revoke it on the platform (NATS), or deactivate the host and attach a new one (Nebula, which has no key reset).
 - **Back up nothing.** A device-held key is replaced, not restored: revoke and let the device enroll.
 

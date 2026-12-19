@@ -10,6 +10,21 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+### Changed
+
+- **The install guides keep the platform password out of world-readable
+  files.** On Linux it goes in a 0600 `EnvironmentFile`, not an `Environment=`
+  line, which any local user can read with `systemctl show`. On FreeBSD it
+  goes in `/etc/rc.conf.d/agent` (0600), not `/etc/rc.conf`. `config.yaml` is
+  0600, because it can hold a NATS token or password. A compromised device is
+  deactivated on the platform, not only revoked; see `docs/credentials.md`.
+- **`docs/architecture.md` matches the platform as it is**: no `devices.*`
+  subjects, pb-tenancy or HTTP command route, a rule-router example in its real
+  syntax, and resource figures stated as targets rather than measurements.
+  `docs/script-development.md` builds JSON with `jq`, and no longer suggests
+  script arguments, `Get-Credential` or signing that `-ExecutionPolicy Bypass`
+  ignores.
+
 ## [0.11.1] - 2026-12-16
 
 A patch: nats-server 2.15.4 and Go 1.27.5, which fixes four standard-library
