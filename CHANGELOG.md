@@ -10,6 +10,11 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-19
+
+`nats.inbox_prefix` lets a Thing's credential grant its own reply inbox
+instead of `_INBOX.>`. It is off by default, so nothing changes on upgrade.
+
 ### Added
 
 - **`nats.inbox_prefix`** replaces `_INBOX` as the root of the agent's reply
@@ -21,6 +26,8 @@ that period, and this file starts where the versioned releases do.
 
 ### Changed
 
+- **Built on kit v0.3.0** (from v0.1.0). Nothing changes in behaviour or
+  config.
 - **The install guides keep the platform password out of world-readable
   files.** On Linux it goes in a 0600 `EnvironmentFile`, not an `Environment=`
   line, which any local user can read with `systemctl show`. On FreeBSD it
@@ -909,7 +916,8 @@ Summarising the state at first tag rather than the path to it:
 - Releases are cut by goreleaser from a pushed `v*` tag. The makefile remains for
   local and development builds.
 
-[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/stone-age-io/agent/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/stone-age-io/agent/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/stone-age-io/agent/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/stone-age-io/agent/compare/v0.9.0...v0.10.0
