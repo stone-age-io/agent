@@ -10,6 +10,11 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-19
+
+Inventory, `cmd.health` and `$SRV` discovery now say which machine answered,
+beside the `code` it answered under. The field is new; nothing else changes.
+
 ### Added
 
 - **`hostname`** in the inventory payload, the `cmd.health` response and the
@@ -926,7 +931,8 @@ Summarising the state at first tag rather than the path to it:
 - Releases are cut by goreleaser from a pushed `v*` tag. The makefile remains for
   local and development builds.
 
-[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/stone-age-io/agent/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/stone-age-io/agent/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/stone-age-io/agent/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/stone-age-io/agent/compare/v0.10.0...v0.11.0
