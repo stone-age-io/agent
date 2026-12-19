@@ -57,6 +57,7 @@ func edgeConfig(cfg *config.Config, hubDomain string) *edge.Config {
 		LocalNatsURL: firstURL(cfg.NATS.URLs),
 		ConnName:     "agent-edge-" + cfg.Code,
 		CredsFile:    cfg.NATS.Auth.CredsFile,
+		InboxPrefix:  cfg.NATS.InboxPrefix,
 
 		// Where the one-shot writes nats-leaf.conf and the creds. Derived from
 		// the creds file's own directory rather than being a separate key: the

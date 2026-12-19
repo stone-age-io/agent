@@ -10,6 +10,15 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+### Added
+
+- **`nats.inbox_prefix`** replaces `_INBOX` as the root of the agent's reply
+  subjects, on its own connection and the edge's local one. With
+  `_INBOX_<code>` here and `_INBOX_<code>.>` on the Thing's NATS user, its
+  credential no longer needs `_INBOX.>`, which reads every reply in the
+  account. Off by default: a credential that does not grant the new prefix
+  refuses every request, JetStream acks included.
+
 ### Changed
 
 - **The install guides keep the platform password out of world-readable

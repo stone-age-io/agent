@@ -139,7 +139,7 @@ func (e *Edge) setServer(srv *natsd.Server) {
 // used to be reached by agents that had neither, which is half of why a plain
 // device must not run the edge at all.
 func localConnectOptions(cfg *Config) []nats.Option {
-	return []nats.Option{
+	opts := []nats.Option{
 		nats.UserCredentials(cfg.CredsFile),
 		nats.Name(cfg.ConnName),
 		nats.RetryOnFailedConnect(true),
@@ -159,6 +159,10 @@ func localConnectOptions(cfg *Config) []nats.Option {
 			log.Printf("⚠️ agent: local NATS connection closed permanently")
 		}),
 	}
+	if cfg.InboxPrefix != "" {
+		opts = append(opts, nats.CustomInboxPrefix(cfg.InboxPrefix))
+	}
+	return opts
 }
 
 // startEmbeddedNATS runs this site's leaf node inside the agent process, loading

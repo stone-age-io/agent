@@ -251,6 +251,18 @@ type NATSConfig struct {
 	MaxReconnects int           `mapstructure:"max_reconnects"`
 	ReconnectWait time.Duration `mapstructure:"reconnect_wait"`
 	DrainTimeout  time.Duration `mapstructure:"drain_timeout"`
+
+	// InboxPrefix replaces `_INBOX` as the root of this agent's reply
+	// subjects, on both its connections. Every request it makes, a JetStream
+	// ack included, gets its reply on `<InboxPrefix>.<id>`, so it must
+	// subscribe there. Empty keeps nats.go's `_INBOX`.
+	//
+	// It exists so a Thing's role need not grant `_INBOX.>`, which lets the
+	// holder read every reply in the account. With `_INBOX_<code>` here and
+	// `_INBOX_<code>.>` on the Thing's own NATS user, it reads only its own;
+	// stone-esp32 does the same. Off by default, because a role or user that
+	// does not grant the new prefix would break every request on upgrade.
+	InboxPrefix string `mapstructure:"inbox_prefix"`
 }
 
 // AuthConfig holds NATS authentication credentials
@@ -474,6 +486,14 @@ func validate(cfg *Config) error {
 	}
 	if err := validateSubjectPrefix(cfg.SubjectPrefix); err != nil {
 		return fmt.Errorf("invalid subject_prefix: %w", err)
+	}
+
+	// Validate the inbox prefix: plain tokens, as subject_prefix. nats.go
+	// refuses wildcards itself, but only when it connects.
+	if cfg.NATS.InboxPrefix != "" {
+		if err := validateSubjectPrefix(cfg.NATS.InboxPrefix); err != nil {
+			return fmt.Errorf("invalid nats.inbox_prefix: %w", err)
+		}
 	}
 
 	// Validate NATS URLs

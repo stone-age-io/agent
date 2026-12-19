@@ -283,3 +283,51 @@ func TestHeaderLine(t *testing.T) {
 		}
 	}
 }
+
+// nats.inbox_prefix is what lets a Thing's credential grant `_INBOX_<code>.>`
+// instead of `_INBOX.>`. The server is the judge: an agent allowed only its
+// own inbox gets a reply with the prefix set, and none without it.
+func TestInboxPrefixLetsARequestReplyOnTheThingsOwnInbox(t *testing.T) {
+	url := runServer(t, []string{"_INBOX_srv-01.>"})
+
+	ops, err := nats.Connect(url, nats.UserInfo("ops", "ops"))
+	if err != nil {
+		t.Fatalf("ops connect: %v", err)
+	}
+	t.Cleanup(ops.Close)
+	if _, err := ops.Subscribe("echo", func(m *nats.Msg) { m.Respond(m.Data) }); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if err := ops.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		prefix string
+		wantOK bool
+	}{
+		{prefix: "_INBOX_srv-01", wantOK: true},
+		{prefix: "", wantOK: false}, // _INBOX: refused by the server
+	} {
+		cfg := &config.NATSConfig{
+			URLs:          []string{url},
+			Auth:          config.AuthConfig{Type: "userpass", Username: "agent", Password: "agent"},
+			MaxReconnects: -1,
+			ReconnectWait: time.Second,
+			DrainTimeout:  time.Second,
+			InboxPrefix:   tc.prefix,
+		}
+		client, err := NewClient(cfg, "agent-srv-01", zap.NewNop())
+		if err != nil {
+			t.Fatalf("prefix %q: NewClient: %v", tc.prefix, err)
+		}
+		msg, err := client.conn.Request("echo", []byte("hi"), 500*time.Millisecond)
+		client.Close()
+		if tc.wantOK && (err != nil || string(msg.Data) != "hi") {
+			t.Errorf("prefix %q: request failed: %v", tc.prefix, err)
+		}
+		if !tc.wantOK && err == nil {
+			t.Errorf("prefix %q: request succeeded, but the credential does not allow _INBOX.>", tc.prefix)
+		}
+	}
+}

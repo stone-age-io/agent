@@ -52,6 +52,11 @@ nats:
   # reconnect_wait: "2s"
   # drain_timeout: "30s"
 
+  # Take replies under this prefix instead of _INBOX, so the credential can
+  # grant _INBOX_<code>.> rather than _INBOX.>, which reads every reply in the
+  # account. Grant the new prefix first: until then every request is refused.
+  # inbox_prefix: "_INBOX_<code>"
+
 # stone-age.io platform (optional)
 #
 # One home for the platform relationship. Three things read it: the NATS

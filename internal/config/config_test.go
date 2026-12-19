@@ -311,6 +311,47 @@ func TestValidateSubjectPrefixInConfig(t *testing.T) {
 	}
 }
 
+// nats.inbox_prefix is checked like subject_prefix, so a typo fails at load
+// rather than when nats.go first connects.
+func TestValidateInboxPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		prefix  string
+		wantErr bool
+	}{
+		{"", false},
+		{"_INBOX_EG-1", false},
+		{"inbox.EG-1", false},
+		{"_INBOX.*", true},
+		{"_INBOX.>", true},
+		{"_INBOX.", true},
+		{"has space", true},
+	} {
+		cfg := &Config{
+			Code:          "test-device",
+			SubjectPrefix: "agents",
+			NATS: NATSConfig{
+				URLs:        []string{"nats://localhost:4222"},
+				Auth:        AuthConfig{Type: "none"},
+				InboxPrefix: tc.prefix,
+			},
+			Tasks: TasksConfig{
+				Heartbeat:     HeartbeatConfig{Enabled: true, Interval: 1 * time.Minute},
+				SystemMetrics: SystemMetricsConfig{Enabled: true, Interval: 5 * time.Minute},
+				Inventory:     InventoryConfig{Enabled: true, Interval: 24 * time.Hour},
+			},
+			Commands: CommandsConfig{Timeout: 30 * time.Second},
+			Logging:  LoggingConfig{Level: "info", File: "test.log", MaxSizeMB: 100, MaxBackups: 3},
+		}
+		err := validate(cfg)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("inbox_prefix %q: validate() = %v, wantErr %v", tc.prefix, err, tc.wantErr)
+		}
+		if err != nil && !strings.Contains(err.Error(), "nats.inbox_prefix") {
+			t.Errorf("inbox_prefix %q: error %q does not name the key", tc.prefix, err)
+		}
+	}
+}
+
 // TestValidateNATSAuth tests NATS authentication validation
 func TestValidateNATSAuth(t *testing.T) {
 	tests := []struct {

@@ -132,3 +132,27 @@ func writeTestCreds(t *testing.T) string {
 	}
 	return path
 }
+
+// The local connection presents the agent's own credential, so a credential
+// that grants only `_INBOX_<code>.>` needs the edge's replies there too, or
+// every KV read and JetStream ack on the twin path is refused.
+func TestLocalConnectionTakesTheAgentsInboxPrefix(t *testing.T) {
+	for _, tc := range []struct{ set, want string }{
+		{set: "_INBOX_EG-1", want: "_INBOX_EG-1"},
+		{set: "", want: "_INBOX"},
+	} {
+		opts := nats.GetDefaultOptions()
+		for _, o := range localConnectOptions(&Config{CredsFile: writeTestCreds(t), InboxPrefix: tc.set}) {
+			if err := o(&opts); err != nil {
+				t.Fatalf("option: %v", err)
+			}
+		}
+		got := opts.InboxPrefix
+		if got == "" {
+			got = "_INBOX" // nats.go's default when the option is unset
+		}
+		if got != tc.want {
+			t.Errorf("inbox_prefix %q: the local connection uses %q, want %q", tc.set, got, tc.want)
+		}
+	}
+}

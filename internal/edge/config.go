@@ -27,6 +27,11 @@ type Config struct {
 	// referenced from it.
 	CredsFile string
 
+	// InboxPrefix is nats.inbox_prefix: the local connection presents the
+	// same credential, so it must take its replies under the same prefix.
+	// Empty keeps `_INBOX`.
+	InboxPrefix string
+
 	// OutputDir is where the one-shot writes nats-leaf.conf and the creds.
 	OutputDir string
 

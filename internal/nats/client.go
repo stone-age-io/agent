@@ -196,6 +196,10 @@ func NewClient(cfg *config.NATSConfig, name string, logger *zap.Logger) (*Client
 	// are unusable, not that the server is down. Subscriptions and publishes are
 	// both legal on a connection in that state — nats.go buffers them and replays
 	// subscriptions once it connects — so nothing below needs to wait.
+	if cfg.InboxPrefix != "" {
+		opts = append(opts, nats.CustomInboxPrefix(cfg.InboxPrefix))
+	}
+
 	conn, err := nats.Connect(serverURLs, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to NATS: %w", err)

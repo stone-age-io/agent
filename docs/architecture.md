@@ -399,10 +399,20 @@ of `agents`:
 |---|---|---|
 | Subscribe | `agents.<code>.cmd.>` | commands |
 | Subscribe | `$SRV.>` | service discovery |
-| Subscribe | `_INBOX.>` | answers to its own requests: JetStream publish acks and the `jetstream` check |
+| Subscribe | `_INBOX.>`, or `<inbox_prefix>.>` | answers to its own requests: JetStream publish acks and the `jetstream` check |
 | Publish | `agents.<code>.heartbeat`, `agents.<code>.telemetry.>` | heartbeats and telemetry |
 | Publish | `$JS.API.INFO` | the `jetstream` check |
 | Publish | `_INBOX.>`, or a response permission | replies to commands and to `$SRV` requests |
+
+**Keeping replies to itself.** `_INBOX.>` on subscribe lets the holder read
+every reply in the account, to anyone's request. To narrow it, set
+`nats.inbox_prefix` to `_INBOX_<code>`: the agent then takes every reply, on
+both its connections, under that prefix. Grant `_INBOX_<code>.>` on the
+Thing's own NATS user, because a role is shared by every Thing that holds it,
+and take `_INBOX.>` off the role. For the publish side, use a role that
+allows responses rather than publish `_INBOX.>`. stone-esp32 does the same.
+Set the prefix only once the credential grants it: until then every request
+the agent makes is refused, JetStream acks included.
 
 A gateway needs more, because its mirrors and relays use the JetStream API and
 write KV; see [Leaf Nodes](leaf-node.md). Since pb-nats v0.3.0 an empty allow
