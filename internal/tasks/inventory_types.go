@@ -6,6 +6,7 @@ package tasks
 type Inventory struct {
 	Code     string      `json:"code"`
 	Location string      `json:"location"`
+	Hostname string      `json:"hostname,omitempty"` // what the box calls itself; see Hostname()
 	Agent    AgentInfo   `json:"agent"`
 	OS       OSInfo      `json:"os"`
 	CPU      CPUInfo     `json:"cpu"`

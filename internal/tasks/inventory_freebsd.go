@@ -20,10 +20,7 @@ import (
 
 // CollectInventory gathers system inventory using sysctl and stdlib
 func (e *Executor) CollectInventory(version string) (*Inventory, error) {
-	inv := &Inventory{
-		Agent: AgentInfo{Version: version},
-		TS:    utils.NowRFC3339(),
-	}
+	inv := newInventory(version)
 
 	// Collect OS information
 	osInfo, err := GetOSInfo()

@@ -150,6 +150,10 @@ the first.
    - Published asynchronously; JetStream acknowledges each message
    - Durable (stored in JetStream)
    - Self-describing: every payload carries `code`, `location`, and `ts`
+   - Inventory also carries `hostname`, what the box calls itself, so the
+     `code` it was given can be checked against the machine that sent it.
+     Metrics and service status do not: they are frequent, and join to
+     inventory on `code`
 
    **Heartbeat** (Core NATS Publish):
    ```
@@ -513,6 +517,7 @@ nats request "agents.device-123.cmd.health" '{}'
 {
   "status": "degraded",
   "ts": "2025-11-17T12:00:05Z",
+  "hostname": "web-01",
   "agent": {
     "memory_usage_mb": 45.2,
     "goroutines": 15,
@@ -622,7 +627,7 @@ all of them:
 
 ```bash
 nats micro ls stone-agent          # every agent: its instance id and version
-nats micro info stone-agent <id>   # one agent: code, location and OS, endpoints, counts
+nats micro info stone-agent <id>   # one agent: code, location, hostname and OS, endpoints, counts
 nats micro stats stone-agent       # requests, errors and timings, per command, per agent
 ```
 
@@ -641,8 +646,13 @@ What it does and does not tell you:
 - **The instance id lasts as long as the process.** It changes when the agent
   restarts, not when it reconnects.
 - **Two agents with the same code show up as two instances** with the same
-  `code` in their metadata. Both still act on a command addressed to that code,
-  exactly as before; discovery is just the first thing that can show it.
+  `code` in their metadata, and usually two different `hostname`s. Both still
+  act on a command addressed to that code, exactly as before; discovery is
+  just the first thing that can show it.
+- **`hostname` is read once, at registration.** A renamed host shows its new
+  name here after the agent restarts; inventory and `cmd.health` read it each
+  time. It is the short name `hostname` prints, and is left out if the OS
+  will not give one.
 - **The reply bodies did not change.** An error reply also carries
   `Nats-Service-Error` and `Nats-Service-Error-Code` headers: `400` when the
   agent refused the request itself (unparseable, unknown action, a feature

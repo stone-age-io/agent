@@ -136,14 +136,10 @@ const (
 // no leaf.
 func (h *CommandHandlers) Register() error {
 	svc, err := micro.AddService(h.natsClient.conn, micro.Config{
-		Name:        ServiceName,
-		Version:     serviceVersion(h.version),
-		Description: "Stone Age agent commands",
-		Metadata: map[string]string{
-			"code":     h.code,
-			"location": h.config.Location,
-			"os":       runtime.GOOS,
-		},
+		Name:               ServiceName,
+		Version:            serviceVersion(h.version),
+		Description:        "Stone Age agent commands",
+		Metadata:           serviceMetadata(h.code, h.config.Location, tasks.Hostname()),
 		QueueGroupDisabled: true,
 	})
 	if err != nil {
@@ -176,6 +172,25 @@ func (h *CommandHandlers) Register() error {
 		zap.String("id", info.ID),
 		zap.String("subjects", fmt.Sprintf("%s.%s.cmd.>", h.subjectPrefix, h.code)))
 	return nil
+}
+
+// serviceMetadata is what $SRV.PING and $SRV.INFO say about this agent, so a
+// fleet sweep shows each code beside the machine that answered for it.
+//
+// Metadata is fixed when the service registers, so a renamed host shows its
+// new name here only after the agent restarts -- unlike inventory and
+// cmd.health, which read it each time. A hostname the OS would not give is
+// left out rather than sent empty.
+func serviceMetadata(code, location, hostname string) map[string]string {
+	md := map[string]string{
+		"code":     code,
+		"location": location,
+		"os":       runtime.GOOS,
+	}
+	if hostname != "" {
+		md["hostname"] = hostname
+	}
+	return md
 }
 
 // semverPattern is the regular expression semver.org publishes, which is also
@@ -280,8 +295,14 @@ type customExecResponse struct {
 
 // Enhanced health response structures
 type healthResponse struct {
-	Status string                   `json:"status"` // "healthy", "degraded", "unhealthy"
-	TS     string                   `json:"ts"`
+	Status string `json:"status"` // "healthy", "degraded", "unhealthy"
+	TS     string `json:"ts"`
+
+	// Hostname is what the box calls itself, beside config.code, the identity
+	// it was given: the pair answers "which machine replied under this code".
+	// Absent when the OS would not say. See tasks.Hostname.
+	Hostname string `json:"hostname,omitempty"`
+
 	Agent  *tasks.AgentMetrics      `json:"agent"`
 	NATS   *NATSHealth              `json:"nats"`
 	Tasks  *tasks.TaskHealthMetrics `json:"tasks"`
@@ -868,15 +889,16 @@ func (h *CommandHandlers) handleHealth(msg micro.Request) {
 	status := determineHealthStatus(report)
 
 	h.reply(msg, healthResponse{
-		Status: status,
-		TS:     utils.NowRFC3339(),
-		Agent:  agentMetrics,
-		NATS:   natsHealth,
-		Tasks:  taskMetrics,
-		Config: configInfo,
-		OS:     osInfo,
-		Nebula: nebulaHealth,
-		Checks: report,
+		Status:   status,
+		TS:       utils.NowRFC3339(),
+		Hostname: tasks.Hostname(),
+		Agent:    agentMetrics,
+		NATS:     natsHealth,
+		Tasks:    taskMetrics,
+		Config:   configInfo,
+		OS:       osInfo,
+		Nebula:   nebulaHealth,
+		Checks:   report,
 	})
 
 	h.logger.Debug("Sent health response",

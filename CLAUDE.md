@@ -525,9 +525,18 @@ Use build tags for platform-specific code:
 ### Telemetry (JetStream)
 - `{prefix}.{code}.telemetry.system` - System metrics (CPU, memory, disk)
 - `{prefix}.{code}.telemetry.service` - Service status
-- `{prefix}.{code}.telemetry.inventory` - System inventory
+- `{prefix}.{code}.telemetry.inventory` - System inventory, plus `hostname`
 
 All telemetry payloads carry `code`, `location`, and `ts` (RFC3339 UTC) so messages are self-describing for any direct subscriber.
+
+**`hostname` goes where a reader asks "which machine is this", and nowhere
+else**: inventory, `cmd.health`, and the `$SRV` metadata. `code` is the identity
+the operator assigned; the hostname is what the box calls itself, and carrying
+both is what makes a cloned image or a misplaced config visible. It stays out of
+the heartbeat for the same reason the version does, and out of metrics and
+service telemetry because they are frequent and join to inventory on `code`.
+`tasks.Hostname()` is the one reader (short name, never a resolved FQDN, empty
+-> field omitted); the collectors get it through `newInventory`.
 
 ### Commands (Core NATS Request/Reply)
 - `{prefix}.{code}.cmd.ping` - Connectivity check
@@ -535,7 +544,7 @@ All telemetry payloads carry `code`, `location`, and `ts` (RFC3339 UTC) so messa
   one service through the same `GetServiceStatuses` call the service_check telemetry makes
 - `{prefix}.{code}.cmd.logs` - Log file retrieval
 - `{prefix}.{code}.cmd.exec` - Custom command execution
-- `{prefix}.{code}.cmd.health` - Agent health check (agent version, the `nebula` block when the overlay is enabled, the three command allowlists, and `checks`: the same readiness report `/ready` serves)
+- `{prefix}.{code}.cmd.health` - Agent health check (agent version, `hostname`, the `nebula` block when the overlay is enabled, the three command allowlists, and `checks`: the same readiness report `/ready` serves)
 - `{prefix}.{code}.cmd.rotate_creds` - Re-mint this agent's NATS credential on the platform, then reconnect (platform auth only; answers with an error otherwise)
 - `{prefix}.{code}.cmd.nebula` - Overlay actions: `sync` (pull and apply now) or `restart` (bounce Nebula on the running config). Enabled agents only; answers with an error otherwise
 - `{prefix}.{code}.cmd.leaf_refresh` - Run one leaf preload refresh now; replies `{changed, reloaded}` after acting. Agents with a generated nats-leaf.conf only; answers with an error otherwise
@@ -548,7 +557,7 @@ The commands are the endpoints of one NATS micro service (`nats.go/micro`),
 registered in `CommandHandlers.Register()`. Every agent registers as
 `stone-agent` -- a constant, because sharing the name is what lets one
 `$SRV.PING.stone-agent` find the whole fleet -- with metadata `code`,
-`location` and `os`. `$SRV` is an ordinary subject in the agent's own account,
+`location`, `os` and `hostname` (read once, at registration). `$SRV` is an ordinary subject in the agent's own account,
 not a system subject.
 
 - **The subjects and the reply bodies did not change.** The group is

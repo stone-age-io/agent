@@ -134,6 +134,9 @@ func TestServiceDiscovery(t *testing.T) {
 	if ping.Metadata["code"] != "srv-01" || ping.Metadata["location"] != "hq" {
 		t.Errorf("ping metadata = %v, want code srv-01 and location hq", ping.Metadata)
 	}
+	if want := tasks.Hostname(); want != "" && ping.Metadata["hostname"] != want {
+		t.Errorf("ping metadata hostname = %q, want %q", ping.Metadata["hostname"], want)
+	}
 
 	var info micro.Info
 	if err := json.Unmarshal(request(t, ops, "$SRV.INFO."+ServiceName, "").Data, &info); err != nil {
@@ -159,6 +162,44 @@ func TestServiceDiscovery(t *testing.T) {
 		if e.QueueGroup != "" {
 			t.Errorf("%s queue group = %q, want none", name, e.QueueGroup)
 		}
+	}
+}
+
+// A hostname the OS would not give is left out of the metadata, not sent empty.
+func TestServiceMetadataOmitsAnUnknownHostname(t *testing.T) {
+	md := serviceMetadata("srv-01", "hq", "")
+	if v, ok := md["hostname"]; ok {
+		t.Errorf("metadata hostname = %q, want it absent", v)
+	}
+	if md["code"] != "srv-01" || md["location"] != "hq" || md["os"] == "" {
+		t.Errorf("metadata = %v, want code, location and os still there", md)
+	}
+}
+
+// cmd.health names the machine that answered, beside the code it answered under.
+func TestHealthCarriesHostname(t *testing.T) {
+	want := tasks.Hostname()
+	if want == "" {
+		t.Skip("this machine has no hostname to compare with")
+	}
+	url := runServer(t, []string{">"})
+	startAgent(t, url)
+	ops := connectOps(t, url)
+
+	var body struct {
+		Hostname string `json:"hostname"`
+		Config   struct {
+			Code string `json:"code"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(request(t, ops, "agents.srv-01.cmd.health", "").Data, &body); err != nil {
+		t.Fatalf("unmarshal health: %v", err)
+	}
+	if body.Hostname != want {
+		t.Errorf("health hostname = %q, want %q", body.Hostname, want)
+	}
+	if body.Config.Code != "srv-01" {
+		t.Errorf("health config.code = %q, want srv-01", body.Config.Code)
 	}
 }
 

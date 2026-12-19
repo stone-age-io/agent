@@ -10,6 +10,16 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+### Added
+
+- **`hostname`** in the inventory payload, the `cmd.health` response and the
+  `$SRV` service metadata, beside `code`. `code` is the identity an operator
+  assigned; the hostname is what the machine calls itself, so a cloned image
+  or a config copied to the wrong box now shows. It is the short name
+  `hostname` prints, read each time for inventory and health and once at
+  registration for `$SRV`, and left out when the OS will not give one. The
+  heartbeat, system metrics and service telemetry do not carry it.
+
 ## [0.12.0] - 2026-12-19
 
 `nats.inbox_prefix` lets a Thing's credential grant its own reply inbox
