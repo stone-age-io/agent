@@ -219,6 +219,10 @@ when it falls behind; that is the reminder.
    - Verification waits for a lighthouse handshake only when the config names a
      lighthouse to reach. A lighthouse has no peer to hand shake with, and a false
      positive would cause the outage the rollback prevents
+   - **Never stop the last config there is because a lighthouse did not answer.**
+     Nebula retries by itself. Only a config with a different one to fall back to
+     is verified; a rollback, a restart and a boot on the cache are not
+     (`overlay_test.go`)
    - `nebula.sync_interval` is the device's revocation latency (Nebula has no CRL),
      which is why it is bounded above as well as below
 

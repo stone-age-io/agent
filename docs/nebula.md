@@ -100,6 +100,12 @@ the file for you.
 2. Start Nebula on it.
 3. If that fails, fall back to the cached config from the last successful run.
 4. If there is no usable config, log the error and carry on without the overlay.
+   Each sync tries the source and the cache again.
+
+The agent never stops the last config it has because a lighthouse does not
+answer. Nebula keeps trying by itself, so a site that boots before its uplink
+joins the mesh when the uplink returns. A config from the source has to reach a
+lighthouse at startup only when the cache holds a different one to fall back to.
 
 An unreachable platform at startup is a warning, not a failure. The agent keeps
 running — quite possibly on a NATS connection that does not need the mesh — and
@@ -116,7 +122,8 @@ When a new config arrives:
 
 1. Reload Nebula in place.
 2. If the overlay does not come back, restart Nebula on the new config.
-3. If it still does not come back, roll back to the last config that worked.
+3. If it still does not come back, roll back to the previous config, and keep
+   that one running whether or not a lighthouse answers.
 
 Step 3 is why a bad config cannot take a fleet off the network. A rolled-back
 agent reports `rolled_back: true` in its health response and keeps trying at each
@@ -167,7 +174,7 @@ unaffected.
 | Action | Effect |
 |---|---|
 | `sync` | Pull from the platform now and apply if the revision moved. |
-| `restart` | Bounce Nebula on the config already running. Does not re-fetch. |
+| `restart` | Bounce Nebula on the config already running, without a re-fetch. If nothing is running, start it. |
 
 Both reply `{"status": "accepted"}` **before** doing the work, and the reply does
 not tell you whether it succeeded. That is deliberate: when NATS rides the
@@ -226,8 +233,8 @@ inactive, or its network has no CA. Check the host in the platform UI.
 
 ### "no lighthouse reachable within 30s"
 
-Nebula started but could not hand shake. The agent will have rolled back if it
-had a previous config. Common causes: the CA changed and this host still holds a
+A new config started but could not hand shake, so the agent rolled back to the
+previous one. Common causes: the CA changed and this host still holds a
 certificate from the old one, the lighthouse is down or unreachable at its
 `public_host_port`, or UDP is blocked between here and there.
 

@@ -91,27 +91,40 @@ func (m *Manager) Start() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	fetched, err := m.source.Fetch("")
+	return m.bringUpLocked(m.source.Fetch(""))
+}
+
+// bringUpLocked starts Nebula when nothing is running: on what the source just
+// answered, or on the cache.
+//
+// THE LAST CONFIG WE HAVE IS NEVER STOPPED FOR BEING UNABLE TO REACH A
+// LIGHTHOUSE. Nebula keeps trying by itself, so a site that boots before its
+// uplink joins the mesh when the uplink returns. Only a config with a different
+// one to fall back to is verified.
+func (m *Manager) bringUpLocked(fetched Fetched, err error) error {
+	cached, cacheErr := m.readCache()
+
 	if err == nil && fetched.Changed {
-		if applyErr := m.applyLocked(fetched.YAML, fetched.Revision); applyErr == nil {
+		err = m.startLocked(fetched.YAML, fetched.Revision)
+		if err == nil && cacheErr == nil && cached != fetched.YAML {
+			err = m.verifyLocked()
+		}
+		if err == nil {
+			m.rolled = false
+			m.lastErr = ""
 			m.cacheLocked(fetched.YAML)
 			return nil
-		} else {
-			// The config the source handed us does not work. Fall through to the
-			// cache: a config that reached the mesh last time is a better bet than
-			// no overlay at all.
-			m.logger.Error("Nebula config from source failed to start, falling back to cache",
-				zap.String("source", m.source.Name()),
-				zap.Error(applyErr))
-			err = applyErr
 		}
+		m.stopLocked()
+		m.logger.Error("Nebula config from source failed to start, falling back to cache",
+			zap.String("source", m.source.Name()),
+			zap.Error(err))
 	} else if err != nil {
-		m.logger.Warn("Could not fetch Nebula config at startup, falling back to cache",
+		m.logger.Warn("Could not fetch the Nebula config, falling back to cache",
 			zap.String("source", m.source.Name()),
 			zap.Error(err))
 	}
 
-	cached, cacheErr := m.readCache()
 	if cacheErr != nil {
 		if err == nil {
 			err = cacheErr
@@ -120,12 +133,13 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("no usable Nebula config: %w", err)
 	}
 
-	if applyErr := m.applyLocked(cached, ""); applyErr != nil {
-		m.lastErr = applyErr.Error()
-		return fmt.Errorf("cached Nebula config failed to start: %w", applyErr)
+	if startErr := m.startLocked(cached, ""); startErr != nil {
+		m.lastErr = startErr.Error()
+		return fmt.Errorf("cached Nebula config failed to start: %w", startErr)
 	}
 
 	m.rolled = true
+	m.lastErr = ""
 	m.logger.Warn("Running Nebula on the cached config")
 	return nil
 }
@@ -141,6 +155,17 @@ func (m *Manager) Sync() (bool, error) {
 
 	fetched, err := m.source.Fetch(m.revision)
 	m.lastSync = time.Now()
+
+	// Nothing is running, because every earlier start failed. Try again with
+	// the cache as well, or a device whose platform is reached over the mesh
+	// could never come back.
+	if m.control == nil && (err != nil || fetched.Changed) {
+		if err := m.bringUpLocked(fetched, err); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
 	if err != nil {
 		m.lastErr = err.Error()
 		return false, err
@@ -151,24 +176,28 @@ func (m *Manager) Sync() (bool, error) {
 		return false, nil
 	}
 
+	// Running on the cache, and the source holds the same config. Only the
+	// revision is news; applying it again would drop tunnels for nothing.
+	if fetched.YAML == m.applied {
+		m.revision = fetched.Revision
+		m.rolled = false
+		m.lastErr = ""
+		return false, nil
+	}
+
 	previous, previousRevision := m.applied, m.revision
 
 	if err := m.applyLocked(fetched.YAML, fetched.Revision); err != nil {
 		m.lastErr = err.Error()
-
-		// Nothing to fall back to. Leave whatever is running in place rather than
-		// tearing down a working overlay because a new config was bad.
-		if previous == "" {
-			return false, err
-		}
-
 		m.logger.Error("New Nebula config did not come up, rolling back",
 			zap.String("revision", fetched.Revision),
 			zap.Error(err))
 
-		if rbErr := m.applyLocked(previous, previousRevision); rbErr != nil {
-			// Both configs are now unusable. Say so loudly; the scheduled sync is
-			// the only thing that will try again.
+		// Not verified: this is the last config we have. See bringUpLocked.
+		m.stopLocked()
+		if rbErr := m.startLocked(previous, previousRevision); rbErr != nil {
+			// Nothing is running now. Say so loudly; the next sync tries both
+			// the source and the cache again.
 			m.logger.Error("Rollback to the previous Nebula config also failed",
 				zap.Error(rbErr))
 			return false, errors.Join(err, rbErr)
@@ -192,13 +221,14 @@ func (m *Manager) Sync() (bool, error) {
 //
 // It deliberately does not re-fetch: that is Sync's job, and keeping the two
 // apart keeps each one dumb. This is the verb for a wedged tunnel, not for
-// convergence.
+// convergence. With nothing running there is nothing to bounce, so it does what
+// a start does. It does not wait for a lighthouse; cmd.health reports that.
 func (m *Manager) Restart() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.applied == "" {
-		return errors.New("nebula is not running")
+	if m.control == nil {
+		return m.bringUpLocked(m.source.Fetch(""))
 	}
 
 	// Captured before stopping: stopLocked clears both, since after it there is
@@ -207,7 +237,7 @@ func (m *Manager) Restart() error {
 
 	m.stopLocked()
 
-	if err := m.applyLocked(yaml, revision); err != nil {
+	if err := m.startLocked(yaml, revision); err != nil {
 		m.lastErr = err.Error()
 		return err
 	}
@@ -223,8 +253,9 @@ func (m *Manager) Stop() {
 	m.stopLocked()
 }
 
-// applyLocked puts a config into effect and verifies that it worked, starting
-// Nebula if it is not running and reloading it if it is.
+// applyLocked replaces the running config with a new one and verifies that it
+// worked. On an error the caller must roll back: Nebula may be stopped, or
+// running on the config that failed.
 //
 // THE AGENT DOES NOT CLASSIFY CONFIG CHANGES, and must not. Nebula already does
 // that internally — its firewall, lighthouse, hostmap, connection manager and tun
@@ -244,39 +275,33 @@ func (m *Manager) Stop() {
 // restart here builds a new one, so it cannot force a restart on every later
 // reload.
 func (m *Manager) applyLocked(yaml, revision string) error {
-	if m.control == nil {
-		return m.startLocked(yaml, revision)
-	}
-
 	res := m.nebCfg.ReloadConfigString(yaml)
 	switch {
 	case res.Err != nil:
 		m.logger.Warn("Nebula config reload failed, restarting instead", zap.Error(res.Err))
-		m.stopLocked()
-		return m.startLocked(yaml, revision)
 	case res.Failed:
 		m.logger.Warn("Nebula could not apply part of the new config, restarting instead")
-		m.stopLocked()
-		return m.startLocked(yaml, revision)
 	case res.RestartRequired:
 		m.logger.Info("The new Nebula config changes keys that apply only on a restart, restarting",
 			zap.Strings("keys", res.RestartKeys))
-		m.stopLocked()
-		return m.startLocked(yaml, revision)
-	}
-
-	m.applied, m.revision = yaml, revision
-
-	if err := m.verifyLocked(); err != nil {
+	default:
+		err := m.verifyLocked()
+		if err == nil {
+			m.applied, m.revision = yaml, revision
+			return nil
+		}
 		m.logger.Warn("Overlay did not come back after reload, restarting", zap.Error(err))
-		m.stopLocked()
-		return m.startLocked(yaml, revision)
 	}
 
-	return nil
+	m.stopLocked()
+	if err := m.startLocked(yaml, revision); err != nil {
+		return err
+	}
+	return m.verifyLocked()
 }
 
-// startLocked builds a fresh Nebula instance from a config string.
+// startLocked builds a fresh Nebula instance from a config string. It does not
+// verify: only a caller with another config to fall back to should.
 func (m *Manager) startLocked(yaml, revision string) error {
 	c := nebulaconfig.NewC(newSlogLogger(m.logger))
 	if err := c.LoadString(yaml); err != nil {
@@ -297,12 +322,6 @@ func (m *Manager) startLocked(yaml, revision string) error {
 
 	m.control, m.nebCfg = control, c
 	m.applied, m.revision = yaml, revision
-
-	if err := m.verifyLocked(); err != nil {
-		m.stopLocked()
-		return err
-	}
-
 	return nil
 }
 

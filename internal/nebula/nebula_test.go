@@ -15,12 +15,9 @@ import (
 	"github.com/stone-age-io/agent/internal/utils"
 )
 
-// NOTE ON COVERAGE. Everything below exercises the paths that do not need a TUN
-// device, which means every failure and no-op path but not a successful start.
-// Bringing Nebula up needs a real network device and root, so the apply ladder —
-// reload, restart, roll back — is verified on a host, not here. What is tested is
-// the part most likely to be got wrong by accident: the state machine around
-// those calls.
+// Everything below runs without starting Nebula: the failure and no-op paths.
+// overlay_test.go starts real hosts with tun.disabled. Only the TUN device
+// itself is left to be checked on a host.
 
 // fakeSource is a Source whose answers the test controls.
 type fakeSource struct {

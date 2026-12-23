@@ -233,7 +233,13 @@ transaction:
 2. Apply the new one via `ReloadConfigString`.
 3. Watch for a completed handshake with a lighthouse within a bounded window.
 4. If that fails, restart `Control` on the new config and watch again.
-5. If that fails too, restore the cached config and report the rollback in health.
+5. If that fails too, restore the previous config and report the rollback in health.
+
+**The last config is never stopped for failing to reach a lighthouse.** The
+restored config in step 5 is not verified, nor is a config started at boot with
+no different one in the cache. Verification used to apply to those too, and
+stopped Nebula when it failed. A site that booted before its uplink then had no
+overlay, where a Nebula left alone would have joined by itself.
 
 **The agent does not classify config changes, and must not.** An earlier draft
 proposed a table of which keys hot-reload and which need a restart. Nebula
@@ -356,7 +362,7 @@ no allowlist, and answering with an error when the feature is off — exactly as
 | verb | meaning |
 |---|---|
 | `sync` | pull from the platform now and apply if the revision moved |
-| `restart` | bounce `Control` on the *currently running* config |
+| `restart` | bounce `Control` on the *currently running* config, or start it if nothing is running |
 
 `sync` is the convergence verb — it collapses revocation latency from the poll
 interval to seconds when somebody is watching. `restart` is the debugging verb,
@@ -406,8 +412,8 @@ Two consequences:
   wraps the handler, not anything the handler spawns, and a panic in a detached
   goroutine takes the process down.
 
-`restart` runs through the same verify-and-rollback path as an apply: re-establish
-within the window, or fall back to last-known-good.
+`restart` does not verify: it runs the config that was already running, so there
+is nothing to roll back to. With nothing running it does what a start does.
 
 ## Gateways and unsafe routes
 
