@@ -12,42 +12,20 @@ import (
 	"github.com/stone-age-io/agent/internal/platform"
 )
 
-// edgeEnabled reports whether this box has any edge work to do.
+// edgeEnabled reports whether this box has any edge work to do: a NATS server to
+// host or KV buckets to sync.
 //
-// There is deliberately no `edge.enabled` key behind this. "Gateway" is not a
-// mode the config declares; it is the sum of the capabilities it turns on. A box
-// that hosts a NATS server has a server to supervise and a box that syncs KV
-// buckets has buckets to wire up — each is its own key, and either means the
-// edge goroutine has a reason to exist.
+// There is no `edge.enabled` key: a flag naming the role could disagree with the
+// keys that turn the work on.
 //
-// The alternative, a single flag naming the role, is a second control that can
-// disagree with the first: `edge.enabled: false` beside `sync.twin: true` has
-// no correct behaviour.
-//
-// OBSERVABILITY IS NOT IN THIS LIST, and used to be. `observability.addr`
-// defaults to 127.0.0.1:10063, so every agent ever deployed satisfied this
-// predicate and started the edge subsystem — which dials its own second NATS
-// connection using nothing but a .creds file, ignoring token and userpass auth
-// and the whole nats.tls block, and registers three checks about a leaf node
-// the box does not have. On a creds-authenticated device that bought a
-// duplicate idle connection per agent and a nats_local check reporting the hub
-// as "the local leaf"; on a token-authenticated one the dial failed and /ready
-// returned 503 for ever while the agent's real connection was fine.
-//
-// Serving /ready everywhere was the correct intent — the README's argument for
-// it still holds, and cmd.health travels over the link that breaks. It is the
-// agent that serves it now, with checks it can actually answer, and the edge
-// contributes its leaf checks only when there is a leaf. See observe.go.
+// Do not add observability here. observability.addr has a default, so every
+// agent would start the edge, with a second NATS connection and checks about a
+// leaf it does not have.
 func edgeEnabled(cfg *config.Config) bool {
 	return cfg.NATS.ServerConfig != "" || cfg.Sync.Any()
 }
 
-// edgeConfig maps the agent's YAML onto the edge package's own struct.
-//
-// The indirection is what let the whole edge package arrive from the platform
-// repo without a single changed function signature — and it keeps the edge
-// package honest about what it actually needs, which is rather less than the
-// agent's full config.
+// edgeConfig maps the agent's YAML onto the edge package's own, smaller struct.
 func edgeConfig(cfg *config.Config, hubDomain string) *edge.Config {
 	return &edge.Config{
 		// The edge always talks to the leaf on this box. When the agent hosts
@@ -82,24 +60,14 @@ func edgeConfig(cfg *config.Config, hubDomain string) *edge.Config {
 // leafRefresher builds the job that keeps a generated nats-leaf.conf's account
 // JWT current, or returns nil when there is nothing for it to do.
 //
-// There is no key that turns it on. It runs where `agent -leaf-config` has
-// written a conf -- beside nats.auth.creds_file, the only place that one-shot
-// writes -- on a platform-managed agent, because the leaf config comes from the
-// platform. That is the same "capabilities, not a role" rule as edgeEnabled:
-// the file existing is the declaration. A hand-written nats-server config
-// elsewhere is never touched.
+// There is no key that turns it on: it runs on a platform-managed agent where
+// `agent -leaf-config` has written a conf beside nats.auth.creds_file. A
+// hand-written nats-server config elsewhere is never touched.
 //
-// How the leaf is reloaded depends on who runs it:
-//
-//   - nats.server_config IS that file (os.SameFile, so a symlink or a
-//     differently spelled path still counts): this process hosts the leaf, and
-//     reloads it in-process.
-//   - anything else: something else supervises it, and it is sent SIGHUP via
-//     the pid_file the generated conf names. On Windows it cannot be, and the
-//     operator is told so once here and again by leaf_preload.
-//
-// It says which, once, at startup -- "why did it not reload?" should be
-// answerable from the first lines of the log.
+// When nats.server_config is that same file (os.SameFile), this process hosts
+// the leaf and reloads it in-process. Otherwise something else supervises it, and
+// it gets SIGHUP via the conf's pid_file, except on Windows. The log says which,
+// once, at startup.
 func leafRefresher(cfg *config.Config, client *platform.Client, edgeNode *edge.Edge, logger *zap.Logger) *edge.LeafRefresher {
 	if client == nil {
 		return nil

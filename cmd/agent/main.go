@@ -49,13 +49,9 @@ func main() {
 		return
 	}
 
-	// A one-shot, like -version and -service below: it does its work and
-	// returns, never reaching the service framework.
-	//
-	// It has to be separable from `run` because the usual edge shape is a
-	// separately supervised nats-server, and that server needs its config file
-	// to exist before it starts — which is before this agent has anything to
-	// connect to. Bootstrapping and running cannot be the same invocation.
+	// A one-shot. It is separate from running because a separately supervised
+	// nats-server needs its config file before it starts, which is before this
+	// agent has anything to connect to.
 	if leafConfig {
 		if err := writeLeafConfig(configPath); err != nil {
 			fmt.Fprintln(os.Stderr, "agent:", err)
@@ -138,14 +134,10 @@ func (p *program) Start(s service.Service) error {
 
 	p.agent = ag
 
-	// Start agent in goroutine.
-	//
-	// Run returns an error only when the agent has stopped because it cannot
-	// continue — today, a NATS connection nats.go has abandoned. Exiting non-zero
-	// is the point: it is what the OnFailure options above are configured to
-	// restart, and a restart is what re-runs the platform credential sync. Run has
-	// already shut the agent down cleanly by the time it returns, so there is
-	// nothing left to unwind here.
+	// Run returns an error only when the agent cannot continue: nats.go gave up
+	// on the connection. The non-zero exit makes the service manager restart us
+	// (OnFailure above), and the restart re-runs the credential sync. Run has
+	// already shut the agent down by then.
 	go func() {
 		if err := p.agent.Run(); err != nil {
 			p.logger.Errorf("Agent error: %v", err)

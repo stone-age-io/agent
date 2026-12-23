@@ -1,24 +1,9 @@
-// Package metrics is the Prometheus exposition shared by the Control Plane and
-// the edge agent.
+// Package metrics is the agent's Prometheus exposition. The platform has its own
+// copy.
 //
-// WHY PROMETHEUS AND NOT A JSON ENDPOINT. The point of a metrics endpoint is
-// that something else already knows how to read it. A bespoke JSON shape needs
-// a bespoke consumer, and this platform's users are integrators who already run
-// Prometheus, Grafana Alloy, Telegraf or an uptime checker — all of which speak
-// this format and none of which speak ours. The client library rather than a
-// hand-written text encoder for the same reason the leaf config is validated by
-// nats-server itself: there is no frontend test runner and no scrape test here,
-// so a subtly malformed exposition (label escaping, `_total` conventions, NaN)
-// would look fine and be wrong. It also costs no binary size — slackhq/nebula
-// already links client_golang in.
-//
-// WHAT IS DELIBERATELY NOT HERE. No per-organization labels. The Control Plane
-// can only count rows in its own database, so per-org series would be tenant
-// names attached to inventory counts — customer-identifying, of no operational
-// use, and a poor trade on an endpoint that defaults to open. The numbers that
-// would justify a label (which site is offline, which bucket is stale) live
-// inside an organization's NATS account, which this process has no credential
-// for; this agent exposes those from the edge, where they can actually be seen.
+// The format is Prometheus because the people who run this already have something
+// that reads it, and it comes from the client library because a subtly malformed
+// hand-written exposition would look fine and be wrong.
 package metrics
 
 import (
@@ -43,13 +28,10 @@ var allStates = []health.State{
 	health.StateSkipped,
 }
 
-// Set is one process's metrics: its own registry plus the readiness gauges
-// every binary here publishes.
+// Set is one process's metrics: its own registry plus the readiness gauges.
 //
 // A private registry rather than prometheus.DefaultRegisterer, because
-// slackhq/nebula registers its own collectors into the default one when a
-// Nebula host runs in-process. Sharing it would mean this endpoint's contents
-// depend on which unrelated library happened to initialise.
+// slackhq/nebula registers its own collectors into the default one.
 type Set struct {
 	Registry *prometheus.Registry
 
@@ -128,34 +110,18 @@ func (s *Set) Observe(rep *health.Report) {
 	}
 }
 
-// Bind wires a prober's reports into this set, updating the gauges after every
-// probe. Call it before Prober.Start.
-//
-// It hangs the update off the prober rather than off scrape time on purpose. A
-// collector that ran the checks during a scrape would put a NATS dial on the
-// scrape path, so the probe rate would become whatever the operator configured
-// in Prometheus, and a slow check would time out the scrape rather than showing
-// up as a stale check_timestamp_seconds.
+// Bind updates the gauges after every probe. Call it before Prober.Start. It hangs
+// off the prober and not the scrape, so a slow check shows as a stale
+// check_timestamp_seconds instead of timing out the scrape.
 func (s *Set) Bind(p *health.Prober) {
 	p.OnRefresh(s.Observe)
 }
 
 // Handler returns the /metrics handler, optionally protected by a shared token.
 //
-// An empty token means no authentication, which is the default. That is a
-// deliberate choice and not laziness: the series exposed here are aggregate
-// counts and process statistics with no customer identifiers in them, and a
-// metrics endpoint that needs a credential to read is one that mostly does not
-// get scraped. Operators who do want it closed get a token that satisfies both
-// forms every scraper already supports.
-//
-// The token is accepted two ways because scrapers differ and neither form is
-// more correct: `Authorization: Bearer <token>` (Prometheus `authorization`,
-// Alloy, Vector) and HTTP Basic with the token as the password and any username
-// (Prometheus `basic_auth`, Telegraf, most uptime checkers, and a plain
-// browser). PocketBase's own auth is deliberately NOT used: its tokens are JWTs
-// that expire, and no scraper has a refresh flow, so it would take a custom
-// sidecar to read a standard format.
+// An empty token, the default, means no authentication: the series hold no
+// customer identifiers. The token is accepted as `Authorization: Bearer <token>`
+// and as the password of HTTP Basic with any username, because scrapers differ.
 func (s *Set) Handler(token string) http.Handler {
 	h := promhttp.HandlerFor(s.Registry, promhttp.HandlerOpts{
 		// A broken collector should not take the endpoint down; report what

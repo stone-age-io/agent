@@ -1,20 +1,12 @@
 // Package nebula runs an embedded Nebula overlay host inside the agent and keeps
 // its config current.
 //
-// The agent is a member of its organization's Nebula mesh the same way it is a
-// member of its NATS account: the platform generates the config, and the agent's
-// job is to adopt it. That matters more than it sounds. Nebula has no CRL —
-// revoking a certificate means listing its fingerprint in pki.blocklist in every
-// other host's config — so a mesh only converges if its members re-read their
-// configs on their own. The same is true of CA rotation and certificate renewal.
-// Without something doing this, all three are a person with curl.
+// Keeping it current is the point. Nebula has no CRL: revoking a certificate means
+// listing its fingerprint in every other host's config, so a mesh only converges
+// if its members re-read their configs. CA rotation and renewal need the same.
 //
-// This package is deliberately free of HTTP. Fetching is a Source, implemented
-// for the platform in internal/platform beside the credential code it shares
-// authentication with, so what is here can be tested without a server.
-//
-// See docs/nebula-design.md for the decisions behind the shape, including the
-// alternatives that were rejected.
+// This package is deliberately free of HTTP. Fetching is a Source, implemented for
+// the platform in internal/platform. docs/nebula-design.md has the decisions.
 package nebula
 
 import (
@@ -81,12 +73,8 @@ func New(opts Options) *Manager {
 }
 
 // Start brings the overlay up, preferring the source and falling back to the
-// cached config.
-//
-// The fallback is the reason the cache exists. A device that reboots while the
-// platform is unreachable still has to reach the mesh — quite possibly the mesh
-// is how anyone would reach the device to fix it — so an unreachable platform at
-// startup is a warning, not a failure. The scheduled sync retries.
+// cached config. A device that reboots while the platform is unreachable still has
+// to reach the mesh, which may be how anyone would reach the device to fix it.
 func (m *Manager) Start() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -254,26 +242,16 @@ func (m *Manager) Stop() {
 }
 
 // applyLocked replaces the running config with a new one and verifies that it
-// worked. On an error the caller must roll back: Nebula may be stopped, or
-// running on the config that failed.
+// worked. On an error the caller must roll back: Nebula may be stopped, or running
+// on the config that failed.
 //
-// THE AGENT DOES NOT CLASSIFY CONFIG CHANGES, and must not. Nebula already does
-// that internally — its firewall, lighthouse, hostmap, connection manager and tun
-// device each register their own reload callback and decide for themselves what
-// moved. A table here mirroring which keys hot-reload would duplicate logic one
-// layer down and drift from it on every Nebula upgrade.
+// THE AGENT DOES NOT CLASSIFY CONFIG CHANGES, and must not. Nebula already does,
+// and a table here of which keys hot-reload would drift from it on every upgrade.
+// So the steps are outcomes: reload, and if that fails in any way or the overlay
+// does not come back, restart.
 //
-// So the ladder below is expressed in outcomes instead: reload, and if the
-// overlay does not come back, restart; the caller rolls back if that fails too.
-//
-// Since Nebula 1.12 the reload reports its own outcome, and every bad one means
-// restart: the config did not parse (Err), a callback could not apply its part
-// (Failed), or a changed key only takes effect on a restart (RestartRequired,
-// naming RestartKeys). Before 1.12 only a parse failure was reported; a callback
-// that refused its part logged and left the old setting running.
-// RestartRequired sticks to a config.C until the process restarts, and a
-// restart here builds a new one, so it cannot force a restart on every later
-// reload.
+// RestartRequired sticks to a config.C until the process restarts, but a restart
+// here builds a new one, so it does not force one on every later reload.
 func (m *Manager) applyLocked(yaml, revision string) error {
 	res := m.nebCfg.ReloadConfigString(yaml)
 	switch {
@@ -338,18 +316,14 @@ func (m *Manager) stopLocked() {
 
 // verifyLocked decides whether the running config actually reached the mesh.
 //
-// Nebula starting at all is most of the answer: that is what catches malformed
-// YAML, an unparseable firewall rule, a key that does not match its certificate,
-// and a certificate the CA did not sign. Those are deterministic and need no
-// timer.
+// Nebula starting at all already catches bad YAML, a bad firewall rule and a key
+// or certificate that does not match. What survives is a valid config that can
+// talk to nobody, such as one with the wrong CA, and catching that means waiting
+// for a handshake.
 //
-// The one failure that survives a successful start is a config that is valid but
-// cannot talk to anyone — the wrong CA after a botched rotation, or a lighthouse
-// address that no longer answers. Catching it means waiting for a handshake, so
-// this waits only when the config actually names a lighthouse to reach. A
-// lighthouse itself has nobody to hand shake with by definition, and a mesh whose
-// peers are all offline would otherwise roll back a perfectly good config — a
-// false positive here causes the outage it is meant to prevent.
+// It waits only when the config names a lighthouse to reach. A lighthouse has
+// nobody to hand shake with, and a false positive here would roll back a good
+// config.
 func (m *Manager) verifyLocked() error {
 	lighthouses := m.lighthouseTargetsLocked()
 	if len(lighthouses) == 0 {
@@ -447,13 +421,8 @@ type Health struct {
 	Error          string   `json:"error,omitempty"`
 }
 
-// Health reports the state of the overlay.
-//
-// It blocks while an apply is in flight, which can be minutes: Sync holds the
-// lock across apply, verify (up to verify_timeout), a possible restart and a
-// possible rollback. That is fine for a command handler, which is answering one
-// caller, and NOT fine for the readiness prober, which is shared — see
-// HealthIfIdle.
+// Health reports the state of the overlay. It blocks while an apply is in flight,
+// which can be minutes. The readiness prober must use HealthIfIdle.
 func (m *Manager) Health() *Health {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -462,13 +431,8 @@ func (m *Manager) Health() *Health {
 }
 
 // HealthIfIdle is Health for callers that must not wait, returning nil when the
-// manager is mid-apply.
-//
-// The readiness prober is the caller. Its checks run under a deadline, but a
-// mutex does not respect a context: a check blocked on this lock would hold up
-// the whole probe — every other check with it — for as long as a verify takes,
-// and a wedged prober is indistinguishable from a wedged agent. "A sync is in
-// progress" is a perfectly good thing to report for one interval.
+// manager is mid-apply. The readiness prober uses it: a mutex does not respect a
+// check's deadline, so one blocked here would hold up every other check.
 func (m *Manager) HealthIfIdle() *Health {
 	if !m.mu.TryLock() {
 		return nil

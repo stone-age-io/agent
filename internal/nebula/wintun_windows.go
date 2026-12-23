@@ -9,21 +9,13 @@ import (
 	"runtime"
 )
 
-// windowsTunHint returns the note to append when Nebula fails to start on
-// Windows.
+// windowsTunHint returns the note to append when Nebula fails to start on Windows.
 //
-// TUN on Windows is Wintun, and Nebula loads wintun.dll from a fixed path
-// relative to the executable (overlay/tun_windows.go, checkWinTunExists). When it
-// is missing, the error that reaches here is whatever LoadDLL said — "The system
-// cannot find the path specified." — which names neither the DLL nor the path,
-// and is the single most likely way this feature fails on a Windows host.
+// Nebula loads wintun.dll from a fixed path relative to the executable, and when
+// it is missing the error names neither the DLL nor the path.
 //
-// This is a HINT APPENDED TO A FAILURE, not a preflight check, and deliberately
-// so. Checking the path ourselves before calling Nebula would mean hard-coding a
-// path out of Nebula's internals: if Nebula ever moved it, our check would refuse
-// to start a host that actually works. A hint cannot do that. The cost is that it
-// is appended to Windows start failures that have nothing to do with Wintun,
-// which is why it is worded as a condition rather than a diagnosis.
+// This is a hint on a failure, not a preflight check. A check would hard-code a
+// path out of Nebula's internals, and refuse to start a working host if it moved.
 func windowsTunHint() string {
 	arch := runtime.GOARCH
 	if arch == "386" {

@@ -13,64 +13,37 @@ import (
 )
 
 // The digital twin ("Live State") is two KV buckets per organization, split by
-// who owns the data rather than by what it describes:
+// who owns the data:
 //
 //	twin          reported state. The device writes it; it flows edge -> hub.
 //	twin_desired  desired state.  The operator writes it; it flows hub -> edge.
 //
-// It is now one preset over the general machinery in sync.go — `sync.twin: true`
-// expands to one mirror and one relay — but the reasoning below is what chose
-// those two mechanisms, and it applies to every entry in either list.
-//
 // One writer per bucket, one direction per bucket. That is the whole safety
-// property. It used to be structural: there were two buckets and no way to say
-// anything else. With a list it is config.validateSyncConfig instead, refusing
-// to start when a bucket appears in both directions. The alternative — one
-// bucket written from both ends — does not merely pick a loser on a conflict, it
-// oscillates: two concurrent writes to the same key swap across the link, then
-// swap back, each write generating the next event. Encoding the owner in the key
-// instead (`thing.S01.state.temp`) buys the same property but pays for it in
-// every key in the system, and leaves malformed keys silently unsynced. Two
-// buckets makes the conflict unrepresentable and costs one noun.
+// property. A bucket written from both ends oscillates: two concurrent values
+// swap across the link, then swap back, each write generating the next event.
+// `sync.twin: true` is a preset over sync.go, and this applies to every entry
+// there. docs/edge-sync-design.md is the decision record.
 //
-// Splitting them also lets each direction use the mechanism that actually fits:
+// Each direction uses the mechanism that fits:
 //
 //	twin_desired  ONE origin (the hub), N mirrors. A JetStream mirror does this
-//	              natively, so the edge copy is maintained by the server with no
-//	              code here at all. The edge never writes it, so a mirror's
-//	              write-forwarding — which would fail during a WAN outage — never
-//	              comes into play; reads are served locally from the last-known
-//	              values, which is exactly right when the link is down.
+//	              natively, and serves last-known values while the link is down.
 //
 //	twin          N origins (every site), aggregated at the hub. A native
-//	              source CAN aggregate same-named buckets -- the server tells
-//	              `KV_twin` from S01 and `KV_twin` from S02 apart by API prefix --
-//	              but the sources live in ONE list on the hub's stream, and that
-//	              list has no safe writer. A stream update replaces the whole
-//	              list, with no per-source add or remove and no expected-revision
-//	              check, and the server cancels every source the new list omits.
-//	              Two sites adding themselves at once therefore remove each
-//	              other, and nothing owns removing a decommissioned site. The
-//	              Control Plane cannot hold the list either: it has no credential
-//	              in the org's account. The relay below needs no shared config:
-//	              each site owns its own upstream path.
-//
-// That last point is also why no entry in either list may be renamed across the
-// link: a bucket has the same name at both ends, or the reason the relay exists
-// in the first place evaporates.
+//	              source could do that, but all the sources live in ONE list on
+//	              the hub's stream, and that list has no safe writer: an update
+//	              replaces the whole list, so two sites adding themselves at
+//	              once remove each other. The relay needs no shared config.
 const (
 	twinBucket        = "twin"
 	twinDesiredBucket = "twin_desired"
 )
 
-// bucketConfig is the ONE definition of a synced bucket's retention, for the
-// twin preset and for any user-declared bucket the agent has to create locally.
+// bucketConfig is the ONE definition of a synced bucket's retention.
 //
-// Keep in step with TWIN_BUCKET_CONFIG in ui/src/utils/twin.ts — the console
-// creates the twin buckets too, and whoever gets there first defines them. One
-// shape for every entry rather than a per-entry config block: nobody has asked
-// for a second shape, and a retention knob per bucket is a knob that can
-// disagree with the console's.
+// Keep in step with TWIN_BUCKET_CONFIG in the platform's ui/src/utils/twin.ts:
+// the console creates the twin buckets too, and whoever gets there first defines
+// them.
 func bucketConfig(name, description string) jetstream.KeyValueConfig {
 	return jetstream.KeyValueConfig{
 		Bucket:      name,
@@ -100,12 +73,9 @@ type hubSide interface {
 // hubKV is the hub's bucket with an asynchronous write added.
 //
 // A KV put is a JetStream publish to `$KV.<bucket>.<key>`, and a delete is the
-// same publish with a `KV-Operation: DEL` header -- that is all nats.go's own Put
-// and Delete do. Across a JetStream domain the subject carries the domain's API
-// prefix, `$JS.<domain>.API.`, which the hub maps back to `$KV.`. This builds the
-// subject the same way nats.go does for a KV bucket it reaches through a domain
-// (kv.go, putPre), and TestHubKVPublishLandsInTheHubBucket proves it against real
-// servers.
+// same publish with a `KV-Operation: DEL` header. Across a JetStream domain the
+// subject carries the prefix `$JS.<domain>.API.`. nats.go builds it the same way
+// (kv.go, putPre); TestHubKVPublishLandsInTheHubBucket proves it.
 type hubKV struct {
 	jetstream.KeyValue
 	js  jetstream.JetStream
@@ -125,15 +95,12 @@ func (h *hubKV) publish(key string, value []byte, deleted bool) (jetstream.PubAc
 	return h.js.PublishMsgAsync(m)
 }
 
-// relayEntry copies one observed change to dst, unless dst already agrees.
+// relayEntry copies one observed change to dst, unless dst already agrees, and
+// returns whether it wrote.
 //
 // The equality check is an optimisation, not the safety property: the watcher
-// replays every current value on startup and after a reconnect, so without it
-// every restart would rewrite the whole bucket and burn a revision per key.
-// Safety comes from the source bucket having exactly one writer — the edge — so
-// nothing ever writes back and there is no echo to suppress.
-//
-// Returns whether a write was actually issued.
+// replays every value on startup, and without it each restart would burn a
+// revision per key.
 func relayEntry(ctx context.Context, dst twinSide, key string, val []byte, op jetstream.KeyValueOp) (bool, error) {
 	deleted := op == jetstream.KeyValueDelete || op == jetstream.KeyValuePurge
 
@@ -141,12 +108,9 @@ func relayEntry(ctx context.Context, dst twinSide, key string, val []byte, op je
 	switch {
 	case err == nil:
 		if deleted {
-			// A KV delete is a tombstone message, not an absence. Relaying it
-			// explicitly is the whole job: treating a DEL as "nothing to send"
-			// leaves the key gone at the edge and live at the hub forever,
-			// because the equality check below only ever compares values that
-			// exist. (Purge is relayed as a delete — the key goes away either
-			// way; history rollup is domain-bound and does not travel.)
+			// A KV delete is a tombstone message, not an absence. Not relaying it
+			// would leave the key live at the hub forever. A purge is relayed as a
+			// delete.
 			if err := dst.Delete(ctx, key); err != nil {
 				return false, fmt.Errorf("delete %q: %w", key, err)
 			}
@@ -229,29 +193,19 @@ func (r *relay) reportBacklog() {
 //
 // Two phases, because they want different things:
 //
-//   - The REPLAY -- every current value, which the watcher sends first, up to a
-//     nil marker -- goes through relayEntry, one key at a time, comparing before
-//     it writes. A restart replays the whole bucket, and without the compare it
-//     would rewrite every key at the hub, burning a revision each and waking every
-//     hub-side watcher for nothing. It is slow over a WAN (a round trip per key),
-//     but it runs once per start.
+//   - The REPLAY, every current value up to a nil marker, goes through relayEntry
+//     one key at a time, comparing before it writes. Slow over a WAN, but once per
+//     start, and it does not rewrite the whole bucket at the hub.
 //
 //   - LIVE changes are published asynchronously with no compare. Waiting for a
-//     read and then an acknowledgement on every change held a relay to one change
-//     per two round trips -- 5 a second over a 100 ms link. Publishing without
-//     waiting lets them overlap: the same link carried hundreds a second.
+//     read and an acknowledgement each time allowed 5 changes a second over a
+//     100 ms link.
 //
-// Order still holds. Every write goes out on one connection, which the server
-// stores in the order sent, so the newest value for a key is the one that lands
-// last.
+// Order holds because every write goes out on one connection.
 //
-// Failures are held and retried, which is not a refinement but the only thing
-// making this direction reliable at all. The watcher is on the LOCAL bucket,
-// which does not die when the hub or the WAN does, so nothing else would ever
-// re-offer a value that failed and then never changed again. Retrying beats
-// returning an error and letting the supervisor replay: a single key the hub
-// will never accept would otherwise tear down the watcher on every replay and
-// block every other key behind it, forever.
+// Failures are held and retried here, because the watcher is on the LOCAL bucket
+// and would never offer the value again. Returning an error instead would let one
+// key the hub never accepts block every other key.
 func (r *relay) pump(ctx context.Context) error {
 	w, err := r.src.Watch(ctx, r.watchKeys())
 	if err != nil {
@@ -321,13 +275,9 @@ func (r *relay) send(key string, value []byte, deleted bool) {
 }
 
 // retry runs on the tick. It collects the answers to the writes in flight, then
-// re-sends every key whose write failed.
-//
-// The value is re-read from the local bucket rather than remembered from the
-// failed attempt, so a retry can never write a stale value over a newer one --
-// the device may have reported twice more while the hub was unreachable, and
-// only the current value is worth sending. A key deleted locally in the
-// meantime is sent as a delete.
+// re-sends every key whose write failed. The value is re-read from the local
+// bucket, so a retry never writes a stale value over a newer one. A key deleted
+// locally in the meantime is sent as a delete.
 func (r *relay) retry(ctx context.Context) {
 	r.collect()
 

@@ -14,9 +14,7 @@ import (
 )
 
 // authPlatform is the auth type that sources credentials from the stone-age.io
-// platform. Named rather than repeated as a literal: it is compared in four
-// places, and the type and nebula.source used to spell the same idea two
-// different ways ("stone-age" vs "platform").
+// platform.
 const authPlatform = "platform"
 
 // Config represents the complete agent configuration
@@ -35,21 +33,13 @@ type Config struct {
 }
 
 // PlatformConfig is the agent's relationship with the stone-age.io platform:
-// one home for the URL, the identity and the session.
+// the URL, the identity and the session.
 //
-// It is top-level rather than nested under nats.auth, where it used to live,
-// because it is not only a NATS concern. Three subsystems read it — the NATS
-// credential lifecycle, the Nebula config source, and the leaf bootstrap — and
-// with it buried under one of them the other two had to reach across sections
-// to ask whether the platform was configured at all. "Is the block present" is
-// a better question than "is some other section's type field set to a
-// particular string".
+// It is top-level because three subsystems read it: the NATS credential
+// lifecycle, the Nebula config source and the leaf bootstrap.
 //
-// The agent is a Thing on the platform. A gateway is a Thing too: one that also
-// runs a NATS leaf node. There is deliberately no collection setting and no
-// gateway flag here — what a box does is what its config turns on, and the
-// platform serves the same leaf material to any Thing that asks because all of
-// it is public trust material plus the caller's own credential.
+// There is no gateway flag. A gateway is a Thing that also runs a NATS leaf node,
+// and the platform serves the leaf material to any Thing that asks.
 type PlatformConfig struct {
 	URL      string `mapstructure:"url"`      // Platform base URL (https:// unless allow_insecure_url)
 	Identity string `mapstructure:"identity"` // The thing's login email
@@ -70,34 +60,26 @@ type PlatformConfig struct {
 	// conversation in the task list rather than beside the platform.
 	SyncInterval time.Duration `mapstructure:"sync_interval"`
 
-	// LeafRefreshInterval is how often a gateway re-reads its leaf config from
-	// the platform and, when the account JWT in it has moved, rewrites
-	// nats-leaf.conf and reloads the leaf. 0 turns the scheduled refresh off.
+	// LeafRefreshInterval is how often a gateway checks the platform for a new
+	// account JWT and, when it moved, rewrites nats-leaf.conf and reloads the
+	// leaf. 0 turns the scheduled refresh off.
 	//
-	// It lives beside the platform rather than under nats because it is a
-	// platform conversation, like SyncInterval -- and because it is a SECURITY
-	// setting in the same way nebula.sync_interval is. NATS user revocations
-	// travel inside the account JWT, and a leaf running `resolver: MEMORY` knows
-	// only the JWT preloaded into its config file. Until this re-reads it, a
-	// device revoked at the hub keeps authenticating at its site's leaf. Inert
-	// on an agent with no generated nats-leaf.conf beside its creds file.
+	// THIS IS A SECURITY NUMBER. NATS user revocations travel inside the account
+	// JWT, and the leaf knows only the one in its config file, so this is how
+	// long a device revoked at the hub can still connect at this site. Inert on
+	// an agent with no generated nats-leaf.conf beside its creds file.
 	LeafRefreshInterval time.Duration `mapstructure:"leaf_refresh_interval"`
 
 	// LeafMQTT is the host:port the generated leaf listens on for MQTT 3.1.1
-	// clients, so a site's MQTT devices reach their own leaf and keep working
-	// while the WAN is down. Empty, the default, writes no mqtt block. The leaf
-	// reads the same file embedded or separately supervised, so this works in
-	// both.
+	// clients, so a site's MQTT devices keep working while the WAN is down.
+	// Empty, the default, writes no mqtt block.
 	//
-	// It is a key here, not a field in /api/me/leaf-config, because a listener
-	// is this box's business (which interface, which port), and not a flag on
-	// `agent -leaf-config`, because the scheduled refresh rebuilds the file
-	// without flags and would drop it on the next account JWT change.
+	// It is a config key and not a flag on `agent -leaf-config`, because the
+	// scheduled refresh rebuilds the file without flags and would drop it.
 	//
-	// nats-server cannot reload an mqtt block, so a change takes effect when
-	// the LEAF RESTARTS. Until then the refused reload is logged, and the
-	// leaf_preload check reports the leaf as behind once the account JWT next
-	// moves, as with a changed store_dir.
+	// nats-server cannot reload an mqtt block, so a change takes effect when the
+	// LEAF RESTARTS. Until then the refused reload is logged, and leaf_preload
+	// reports the leaf as behind once the account JWT next moves.
 	LeafMQTT string `mapstructure:"leaf_mqtt"`
 
 	// AllowInsecureURL permits a plain http:// platform URL. Development only:
@@ -106,27 +88,18 @@ type PlatformConfig struct {
 	AllowInsecureURL bool `mapstructure:"allow_insecure_url"`
 }
 
-// SyncConfig syncs KV buckets between this site's local JetStream domain and
-// the hub, in two directions with two mechanisms:
+// SyncConfig syncs KV buckets between this site's JetStream domain and the hub:
 //
-//	mirrors  hub -> edge. The hub's bucket is mirrored into this leaf's domain
-//	         under the same name. The server maintains the copy; the agent only
-//	         declares it. The leaf never writes it, so reads keep serving
-//	         last-known values while the link is down.
+//	mirrors  hub -> edge. The server maintains the copy; the agent only
+//	         declares it. Reads serve last-known values while the link is down.
+//	relays   edge -> hub. The agent copies each local change to the hub's
+//	         bucket, retrying while the link is down.
 //
-//	relays   edge -> hub. The agent watches the local bucket and copies each
-//	         change to the same-named bucket at the hub, retrying while the link
-//	         is down.
+// Off by default, because it moves data-plane traffic. Requires the platform
+// block, which supplies the hub's JetStream domain.
 //
-// Off by default because it moves data-plane traffic — an upgrade must not
-// silently start doing it. Requires the platform block, since the hub's
-// JetStream domain arrives with the leaf config rather than being configured
-// here.
-//
-// A bucket may appear in one list or the other, never both: one bucket, one
-// writer, one direction. That used to be structural — there were two built-in
-// buckets and no way to say anything else — and with a list it has to be a
-// check instead. See validateSyncConfig.
+// A bucket may appear in one list, never both: one bucket, one writer, one
+// direction. validateSyncConfig enforces it.
 type SyncConfig struct {
 	// Twin is the preset: the two digital-twin buckets, with the retention the
 	// console agrees on.
@@ -144,33 +117,23 @@ func (s SyncConfig) Any() bool {
 
 // SyncBucket is one declared bucket, in either direction.
 //
-// There is deliberately no field for a different name at the other end. The
-// console and the rule engine read one bucket name for the whole organization;
-// a per-site name at the hub (`twin_<code>`) would make them read a different
-// bucket at every site. Why the upstream direction is a relay rather than a
-// native source is a separate question, answered in internal/edge/twin.go.
+// There is no field for a different name at the other end: the console and the
+// rule engine read one bucket name for the whole organization.
 type SyncBucket struct {
 	Bucket string `mapstructure:"bucket"`
 
-	// Keys optionally narrows the entry to a key prefix — `line-a.>`, not
-	// `$KV.recipes.line-a.>`. Both directions spell it the same way and the
-	// agent builds whatever the mechanism underneath wants: a subject filter on
-	// a mirror, a filtered watcher on a relay.
+	// Keys optionally narrows the entry to a key pattern: `line-a.>`, not
+	// `$KV.recipes.line-a.>`. Both directions spell it the same way.
 	//
 	// On a MIRROR this cannot be changed later. nats-server refuses any change
 	// to a mirror block on an existing stream (JSStreamMirrorNotUpdatableErr),
-	// so narrowing an existing mirror means deleting and recreating the bucket
-	// on every site by hand.
+	// so it means deleting and recreating the bucket on every site by hand.
 	Keys string `mapstructure:"keys"`
 }
 
-// ObservabilityConfig serves /ready and /metrics on this box.
-//
-// Top-level, not nested under a gateway or edge section, because it is not
-// specific to one: any agent can report whether it is healthy, and the reason
-// to serve it locally applies to all of them. `cmd.health` travels over NATS,
-// which is the link that breaks — a device whose uplink is down is exactly the
-// one you want to ask, and that is the moment it goes quiet.
+// ObservabilityConfig serves /ready and /metrics on this box. It applies to every
+// agent, not only a gateway: `cmd.health` travels over NATS, which is the link
+// that breaks.
 type ObservabilityConfig struct {
 	// Addr is the listen address. Empty serves neither endpoint; the checks
 	// still run and still log. Opening a port on an appliance should be a
@@ -185,25 +148,18 @@ type ObservabilityConfig struct {
 	Interval time.Duration `mapstructure:"interval"`
 }
 
-// NebulaConfig configures the embedded Nebula overlay host. Disabled by default:
-// an agent that leaves this alone behaves exactly as it did before the feature
-// existed.
-//
-// See docs/nebula-design.md for why the agent runs Nebula in-process rather than
-// supervising a separate service, and why there is only one mode.
+// NebulaConfig configures the embedded Nebula overlay host. Disabled by default.
+// docs/nebula-design.md says why Nebula runs in-process and has only one mode.
 type NebulaConfig struct {
 	Enabled bool `mapstructure:"enabled"`
 
 	// Source is where the config comes from: "platform" (the stone-age.io
 	// nebula_hosts record for this agent's thing) or "file".
 	//
-	// Both are re-read every SyncInterval, and a changed config is applied the
-	// same way: verified, rolled back if it cannot reach the mesh, cached, and its
-	// revision reported (the record's updated time for "platform", the file's
-	// SHA-256 for "file"). They are still not peers. The platform rewrites the
-	// config for revocation, renewal and CA rotation; nothing rewrites the file.
-	// "file" exists so the feature works without the platform, and so a device
-	// can join the mesh before it has a thing record.
+	// Both are re-read every SyncInterval and applied the same way. The platform
+	// rewrites its config for revocation, renewal and CA rotation; nothing
+	// rewrites the file. "file" is for use without the platform, or before the
+	// device has a thing record.
 	Source string `mapstructure:"source"`
 
 	// ConfigFile is the Nebula config to load when Source is "file".
@@ -217,10 +173,9 @@ type NebulaConfig struct {
 
 	// SyncInterval is how often to check the source for a changed config.
 	//
-	// THIS IS A SECURITY NUMBER, NOT A TUNING KNOB. Nebula has no CRL: revoking a
-	// certificate means adding its fingerprint to pki.blocklist in every other
-	// host's config, and a peer only learns about it when it re-reads that config.
-	// The sync interval is therefore the revocation latency for this device.
+	// THIS IS A SECURITY NUMBER. Nebula has no CRL: a peer learns that a
+	// certificate is revoked only when it re-reads its config, so this is the
+	// revocation latency for this device.
 	SyncInterval time.Duration `mapstructure:"sync_interval"`
 
 	// VerifyTimeout is how long a newly applied config has to reach a lighthouse
@@ -235,33 +190,24 @@ type NATSConfig struct {
 	TLS  TLSConfig  `mapstructure:"tls"`
 
 	// ServerConfig hosts a nats-server inside this process, loading the config
-	// file named here. Empty means the agent runs no server — something else
-	// supervises one, or there is none.
+	// file named here. Empty means the agent runs no server. It can be any
+	// nats-server config, not only one the leaf bootstrap generated.
 	//
-	// One key rather than an enabled/path pair: "enabled with no path" is not a
-	// state worth being able to express. It points at ANY nats-server config,
-	// not only one the leaf bootstrap generated, so this is equally how you run
-	// a plain embedded broker on a box with no platform at all.
-	//
-	// On a gateway, nats.urls must name the port this config listens on —
-	// startup refuses the pair if they disagree, since nothing would ever reach
-	// the server.
+	// nats.urls must name the port this config listens on; startup refuses the
+	// pair if they disagree.
 	ServerConfig string `mapstructure:"server_config"`
 
 	MaxReconnects int           `mapstructure:"max_reconnects"`
 	ReconnectWait time.Duration `mapstructure:"reconnect_wait"`
 	DrainTimeout  time.Duration `mapstructure:"drain_timeout"`
 
-	// InboxPrefix replaces `_INBOX` as the root of this agent's reply
-	// subjects, on both its connections. Every request it makes, a JetStream
-	// ack included, gets its reply on `<InboxPrefix>.<id>`, so it must
-	// subscribe there. Empty keeps nats.go's `_INBOX`.
+	// InboxPrefix replaces `_INBOX` as the root of this agent's reply subjects,
+	// on both its connections. Empty keeps `_INBOX`.
 	//
 	// It exists so a Thing's role need not grant `_INBOX.>`, which lets the
-	// holder read every reply in the account. With `_INBOX_<code>` here and
-	// `_INBOX_<code>.>` on the Thing's own NATS user, it reads only its own;
-	// stone-esp32 does the same. Off by default, because a role or user that
-	// does not grant the new prefix would break every request on upgrade.
+	// holder read every reply in the account. Use `_INBOX_<code>` here and grant
+	// `_INBOX_<code>.>` on the Thing's NATS user. Off by default, because a
+	// credential that does not grant the new prefix breaks every request.
 	InboxPrefix string `mapstructure:"inbox_prefix"`
 }
 
@@ -298,12 +244,6 @@ type HeartbeatConfig struct {
 }
 
 // SystemMetricsConfig configures metrics collection.
-//
-// There used to be `source` and `exporter_url` keys here, for reading the
-// figures from node_exporter or windows_exporter instead of gopsutil. Nothing
-// used them, and the exporter path was a second implementation of the same
-// handful of numbers. A config that still carries them loads, because viper
-// ignores keys it does not know, and gets the builtin collector.
 type SystemMetricsConfig struct {
 	Enabled  bool          `mapstructure:"enabled"`
 	Interval time.Duration `mapstructure:"interval"`
@@ -606,13 +546,8 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("system_metrics interval must be at least 30 seconds (got: %v)", cfg.Tasks.SystemMetrics.Interval)
 	}
 
-	// Validate the platform sync interval. Only meaningful with platform auth —
-	// the scheduler skips the task entirely for every other auth type.
-	//
-	// There is no separate enabled flag: a non-zero interval IS the switch, and
-	// an agent that gets its credential from the platform always wants it
-	// refreshed. This used to be tasks.creds_sync, which put the cadence of a
-	// platform conversation in the task list rather than beside the platform.
+	// Validate the platform sync interval. Only platform auth uses it. A
+	// non-zero interval is the switch; there is no separate enabled flag.
 	if cfg.NATS.Auth.Type == authPlatform && cfg.Platform.SyncInterval > 0 {
 		if cfg.Platform.SyncInterval < time.Hour {
 			return fmt.Errorf("platform.sync_interval must be at least 1 hour (got: %v)", cfg.Platform.SyncInterval)
@@ -707,19 +642,13 @@ func validateSubjectPrefix(prefix string) error {
 	return nil
 }
 
-// validateLeafRefresh checks platform.leaf_refresh_interval. Only meaningful
-// with platform auth, because the leaf config comes from the platform; the key
-// is inert everywhere else, so it is not checked there either.
+// validateLeafRefresh checks platform.leaf_refresh_interval. It is inert, and so
+// unchecked, without platform auth.
 //
-// 0 is the off switch -- like platform.sync_interval there is no separate
-// enabled flag -- so it is allowed, and a negative value is refused rather than
-// read as a second spelling of off.
-//
-// Bounded at both ends, for nebula.sync_interval's reasons. Below 30 seconds is
-// hammering the platform (each run is a token refresh plus a leaf-config read)
-// for a JWT that changes when someone revokes a device. Above an hour is too
-// long: this interval IS how long a device revoked at the hub can still connect
-// at this site's leaf, and nothing else shortens it.
+// 0 is the off switch, and a negative value is refused. Below 30 seconds hammers
+// the platform for a JWT that rarely changes. Above an hour is too long: this
+// interval is how long a device revoked at the hub can still connect at this
+// site's leaf.
 func validateLeafRefresh(cfg *Config) error {
 	if cfg.NATS.Auth.Type != authPlatform {
 		return nil
@@ -768,11 +697,9 @@ func validateNebula(cfg *Config) error {
 
 	switch cfg.Nebula.Source {
 	case "platform":
-		// The platform connection details — URL, identity, session file — live
-		// under nats.auth.stone-age, because that is where they were first needed.
-		// Reading a Nebula config from the platform means authenticating as the
-		// same thing, so it needs the same block. Saying so here beats failing at
-		// the first sync with an empty URL.
+		// Reading a Nebula config from the platform means signing in as the
+		// same thing as the NATS credential does. Refused here rather than at
+		// the first sync, with an empty URL.
 		if cfg.NATS.Auth.Type != authPlatform {
 			return fmt.Errorf("nebula.source is \"platform\" but nats.auth.type is %q: reading a Nebula config from the platform authenticates as the same thing as the NATS credential, so it requires stone-age auth (use nebula.source: \"file\" otherwise)", cfg.NATS.Auth.Type)
 		}
@@ -819,20 +746,15 @@ func validateNebula(cfg *Config) error {
 
 // PresetBuckets are the bucket names sync.twin expands to.
 //
-// Duplicated from internal/edge rather than imported: edge imports platform,
-// platform imports config, so config importing edge would be a cycle.
-// TestPresetBucketNamesMatchConfig in internal/edge asserts the two agree, which
-// is the same answer this project already gives for the console's copy of the
-// twin bucket shape — a test on each side rather than a package between them.
+// Duplicated from internal/edge, which this package cannot import (edge ->
+// platform -> config). TestPresetBucketNamesMatchConfig asserts the two agree.
 var PresetBuckets = []string{"twin", "twin_desired"}
 
 // validateSyncConfig checks the edge sync declarations.
 //
-// The important one is the last: a bucket in both lists has two writers, which
-// does not resolve to a loser but oscillates — two concurrent values swap across
-// the link and swap back, each write generating the next event, measured at
-// ~170,000 writes to one key in 300 ms. With two built-in buckets going opposite
-// directions that was unrepresentable. With a list it is one comparison away.
+// The important check is the last. A bucket in both lists has two writers, and
+// that does not pick a loser, it oscillates: two values swap across the link and
+// swap back, measured at ~170,000 writes to one key in 300 ms.
 func validateSyncConfig(cfg *Config) error {
 	if !cfg.Sync.Any() {
 		return nil
@@ -888,12 +810,9 @@ func validateBucketName(name, where string, i int) error {
 	return nil
 }
 
-// validateKeyPattern checks a KV key filter.
-//
-// It is a key pattern, not a subject: `line-a.>`, never `$KV.recipes.line-a.>`.
-// The agent adds the `$KV.<bucket>.` prefix itself for a mirror's subject filter
-// and passes the pattern straight through for a relay's watcher, so a `$KV.`
-// written here would be silently doubled and match nothing.
+// validateKeyPattern checks a KV key filter. It is a key pattern, not a subject:
+// the agent adds `$KV.<bucket>.` itself where it needs it, so one written here
+// would be doubled and match nothing.
 func validateKeyPattern(keys, where, bucket string) error {
 	if keys == "" {
 		return nil // no filter: the whole bucket

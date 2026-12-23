@@ -32,18 +32,8 @@ func writeConf(t *testing.T, body string) string {
 	return path
 }
 
-// The embedded server clusters, and this test is the reason the package comment
-// no longer claims otherwise.
-//
-// Start() hands the parsed config straight to nats-server: it sets NoSigs and
-// nothing else, so every directive in the file — `cluster` included — is
-// honoured exactly as `nats-server -c nats.conf` would honour it. That is the
-// package's stated design ("no embedded-only mode, no options derived in Go"),
-// and a clustered Control Plane peered with external nodes is a supported
-// topology rather than a thing to be talked out of.
-//
-// It also justifies Stats().Routes existing. A route count that could only ever
-// be zero would be a metric nobody can act on; this proves it is not.
+// Start hands the parsed config straight to nats-server, so every directive in
+// the file is honoured, `cluster` included.
 func TestEmbeddedServerClustersWithAPeer(t *testing.T) {
 	clientA, clientB := freePort(t), freePort(t)
 	routeA, routeB := freePort(t), freePort(t)
@@ -83,30 +73,13 @@ cluster {
 	// Route establishment is asynchronous; poll rather than sleep a fixed span.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		stats, ok := srvA.Stats()
-		if ok && stats.Routes > 0 {
+		if srvA.ns.NumRoutes() > 0 {
 			return // clustered
 		}
 		if time.Now().After(deadline) {
-			routes := -1
-			if ok {
-				routes = stats.Routes
-			}
-			t.Fatalf("node A never peered with node B (Routes = %d)", routes)
+			t.Fatal("node A never peered with node B")
 		}
 		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// Stats reports nothing at all when there is no embedded server, so the caller
-// can omit the series rather than publish zeros that read as a quiet bus.
-func TestStatsOnNoServer(t *testing.T) {
-	var nilSrv *Server
-	if _, ok := nilSrv.Stats(); ok {
-		t.Error("Stats on a nil Server should report ok == false")
-	}
-	if _, ok := (&Server{}).Stats(); ok {
-		t.Error("Stats on a zero Server should report ok == false")
 	}
 }
 

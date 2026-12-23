@@ -13,14 +13,6 @@ import (
 
 // state is what the checks and the collector read: the live connection, and one
 // row per declared sync bucket.
-//
-// Its ancestor carried the config mirror's cycle counts, per-collection record
-// counts and error lists, and was called syncState. Two checks went with it when
-// the mirror was removed — sync_freshness and sync_errors — rather than being
-// kept and made to report on nothing. A check that cannot fail is worse than no
-// check: it shows green beside a real problem and teaches people the dashboard
-// is decorative. The rows below are that rule applied in the other direction:
-// they report on something real, so they are worth carrying.
 type state struct {
 	mu   sync.Mutex
 	conn *nats.Conn
@@ -122,13 +114,9 @@ func (s *state) syncSnapshot() []syncEntry {
 	return out
 }
 
-// registerChecks adds the questions an edge box can answer first-hand.
-//
-// All of them are answerable here and nowhere else, which is the whole reason
-// these endpoints exist. The Control Plane holds the operator and $SYS and has
-// no credential inside any organization's account, so it cannot see whether this
-// site's local bus is up. It can count gateways configured; it cannot tell you
-// one is down.
+// registerChecks adds the questions only an edge box can answer. The Control
+// Plane has no credential inside an organization's account, so it cannot see
+// whether this site's local bus is up.
 func registerChecks(reg *health.Registry, st *state) {
 	reg.Register("nats_local", func(ctx context.Context) health.Result {
 		if !st.connected() {
@@ -168,12 +156,9 @@ func registerChecks(reg *health.Registry, st *state) {
 		)
 	})
 
-	// One check for every declared bucket. With one hardcoded pair, log lines
-	// were enough; with a list an operator declared, a single silently skipped
-	// entry looks exactly like a healthy agent.
-	//
-	// Warn, never fail, for the same reason as hub_uplink: a site whose sync is
-	// down is still serving its devices, and that autonomy is the point.
+	// One check for every declared bucket, because a bucket skipped in silence
+	// looks like a healthy agent. Warn, never fail: a site whose sync is down is
+	// still serving its devices.
 	reg.Register("sync", func(ctx context.Context) health.Result {
 		entries := st.syncSnapshot()
 		if len(entries) == 0 {

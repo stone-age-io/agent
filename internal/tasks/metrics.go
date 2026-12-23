@@ -21,15 +21,11 @@ type SystemMetrics struct {
 	Disks           []DiskMetrics `json:"disks"` // All drives detected on system
 	TS              string        `json:"ts"`
 
-	// MemoryTotalGB and MemoryUsedPercent exist because free alone cannot be
-	// alerted on. "memory_free_gb below 2" means something different on a 4 GB
-	// gateway and a 64 GB server, so every consumer had to know the box's size
-	// out of band to write a rule. DiskMetrics has carried total and percent
-	// since the beginning; this is memory catching up.
+	// MemoryTotalGB and MemoryUsedPercent exist because free memory alone cannot
+	// be alerted on: 2 GB free means something different on a 4 GB gateway and a
+	// 64 GB server.
 	//
-	// Omitted rather than zeroed if no total was read: 0 GB installed and 0%
-	// used reads as an idle machine rather than as an unanswered question.
-	// Same rule as the edge collector's server-derived series.
+	// Omitted rather than zeroed if no total was read.
 	MemoryTotalGB     float64 `json:"memory_total_gb,omitempty"`
 	MemoryUsedPercent float64 `json:"memory_used_percent,omitempty"`
 }
@@ -50,13 +46,9 @@ func bytesToGB(b float64) float64 {
 	return utils.Round(b / 1024 / 1024 / 1024)
 }
 
-// deriveMemoryUsed fills MemoryUsedPercent from the two figures the collector
-// actually reads. "Used" means total minus available, where available is the
-// OS's own idea of what a new process could get (MemAvailable on Linux, not
-// MemFree).
-//
-// A zero or missing total leaves both derived fields alone, so they stay absent
-// from the payload instead of claiming 0%.
+// deriveMemoryUsed fills MemoryUsedPercent. "Used" is total minus available, where
+// available is the OS's own figure (MemAvailable on Linux, not MemFree). A missing
+// total leaves the derived fields absent.
 func (m *SystemMetrics) deriveMemoryUsed() {
 	if m.MemoryTotalGB <= 0 {
 		return

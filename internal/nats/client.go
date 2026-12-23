@@ -58,11 +58,8 @@ type Refusal struct {
 
 // NewClient creates a new NATS client with the specified configuration.
 //
-// name is the connection name the server reports in connz and the console.
-// The agent passes "agent-<code>", the same <app>-<code> shape atv-bridge and
-// the kiosk use, so a fleet's connections can be told apart. It used to be the
-// constant "win-agent" on every platform, which made every agent in an account
-// look like the same Windows box.
+// name is the connection name the server reports in connz and the console. The
+// agent passes "agent-<code>", so a fleet's connections can be told apart.
 func NewClient(cfg *config.NATSConfig, name string, logger *zap.Logger) (*Client, error) {
 	// The client exists before the connection does, because the connect and
 	// reconnect callbacks below close over it.
@@ -75,20 +72,13 @@ func NewClient(cfg *config.NATSConfig, name string, logger *zap.Logger) (*Client
 	opts := []nats.Option{
 		nats.Name(name),
 
-		// RETRY RATHER THAN REFUSE TO START. Without this, nats.Connect fails
-		// immediately when nothing is listening and the agent exits before it has
-		// done anything else. That was tolerable while NATS was the agent's only
-		// external dependency and the service manager could restart the process.
+		// RETRY RATHER THAN REFUSE TO START. If NATS is reached over the Nebula
+		// overlay, the bus is unreachable until the overlay is up, and the overlay
+		// cannot come up if the process exits first. With retry on, neither waits
+		// for the other.
 		//
-		// It stops being tolerable as soon as the agent owns something besides
-		// itself. An agent whose NATS endpoint lives on a Nebula overlay cannot
-		// reach the bus until the overlay is up, and the overlay cannot come up if
-		// the process exits first — a deadlock by structure rather than by timing.
-		// With retry on, the two are independent: whichever becomes reachable
-		// first waits for the other, and neither restarts the process to do it.
-		//
-		// Configuration errors below (unreadable TLS material, an unknown auth
-		// type) still fail fast. Unreachability is not a configuration error.
+		// Configuration errors below (unreadable TLS material, an unknown auth type)
+		// still fail fast.
 		nats.RetryOnFailedConnect(true),
 		nats.MaxReconnects(cfg.MaxReconnects),
 		nats.ReconnectWait(cfg.ReconnectWait),
@@ -100,12 +90,10 @@ func NewClient(cfg *config.NATSConfig, name string, logger *zap.Logger) (*Client
 				logger.Info("NATS disconnected")
 			}
 		}),
-		// Both handlers clear the last refusal. A new connection starts with a
-		// clean slate, and the slate is honest: nats.go re-sends every
-		// subscription on reconnect, so a refusal that still applies is
-		// reported again. It cannot overtake the clear, either -- nats.go queues
-		// this callback while holding the connection lock, and a refusal is
-		// processed under the same lock.
+		// Both handlers clear the last refusal. nats.go re-sends every
+		// subscription on reconnect, so one that still applies is reported again.
+		// It cannot overtake the clear: nats.go queues this callback under the
+		// same lock it processes a refusal under.
 		nats.ConnectHandler(func(nc *nats.Conn) {
 			c.refusal.Store(nil)
 			logger.Info("Connected to NATS",
@@ -125,20 +113,10 @@ func NewClient(cfg *config.NATSConfig, name string, logger *zap.Logger) (*Client
 				return
 			}
 
-			// nats.go has stopped trying. The usual cause is an authorization
-			// error repeated on reconnect — which is what a revoked credential
-			// looks like from here — since nats.go aborts reconnection after two
-			// consecutive auth failures against the same server.
-			//
-			// Before RetryOnFailedConnect, a revoked credential failed the initial
-			// nats.Connect, which failed agent.New, which exited the process; the
-			// service manager restarted it and the startup credential sync healed
-			// it on the way back up. Retrying on failed connect removed that exit
-			// without removing the need for it, and an agent sitting on a
-			// permanently closed connection is a zombie: the scheduler keeps
-			// firing, every publish fails, and nothing ever reconnects.
-			//
-			// So say so, and let Run exit for the same reason it always did.
+			// nats.go has stopped trying, usually because a revoked credential was
+			// refused twice. Nothing will ever reconnect, so tell Run to exit: the
+			// service manager restarts the agent, and the startup credential sync
+			// heals it.
 			logger.Error("NATS connection closed permanently, agent will exit for restart")
 			c.lostOnce.Do(func() { close(c.lost) })
 		}),
@@ -227,22 +205,15 @@ func NewClient(cfg *config.NATSConfig, name string, logger *zap.Logger) (*Client
 	return c, nil
 }
 
-// checkJetStream verifies that JetStream is reachable on the server the client
-// has just connected to, and records the answer for the health command.
+// checkJetStream verifies that JetStream is usable on the server the client has
+// just connected to, and records the answer for the health command. Without it a
+// telemetry stream could silently go nowhere.
 //
-// This used to run once, inline in NewClient, and a failure aborted startup. That
-// was the only way to turn "JetStream is not enabled for this account" into a
-// loud error rather than a telemetry stream that silently goes nowhere — but it
-// also meant an unreachable server prevented the agent from starting at all.
-// Running it on every connect keeps the loud error, reports it more than once,
-// and costs nothing when the server is fine.
+// It runs in its own goroutine: nats.go dispatches its callbacks on a single
+// goroutine, and AccountInfo is a round trip.
 //
-// It runs in its own goroutine because nats.go dispatches these callbacks on a
-// single shared goroutine, and AccountInfo is a round trip: doing it inline would
-// stall every other callback for the length of that request.
-//
-// It makes its own handle from nc rather than using c.js, because the first
-// connect callback can run before NewClient has assigned c.js.
+// It makes its own handle from nc, because the first connect callback can run
+// before NewClient has assigned c.js.
 func (c *Client) checkJetStream(nc *nats.Conn) {
 	js, err := jetstream.New(nc)
 	if err != nil {
@@ -265,20 +236,15 @@ func (c *Client) checkJetStream(nc *nats.Conn) {
 	c.logger.Info("JetStream validated", zap.String("url", nc.ConnectedUrl()))
 }
 
-// handleAsyncError is nats.go's error callback: errors it hears about outside
-// any call the agent made.
+// handleAsyncError is nats.go's callback for errors outside any call the agent
+// made.
 //
-// SUB IS NIL FOR THE ERRORS THAT MATTER MOST. nats.go reports a permissions
-// violation, and an authorization error on reconnect, with no subscription
-// attached (processTransientError and processAuthError both pass nil), and the
-// goroutine it calls this from has no recover. This handler read sub.Subject
-// unguarded from the first commit, so a subject the server refused did not
-// produce a log line -- it killed the process.
+// SUB IS NIL FOR THE ERRORS THAT MATTER MOST: a permissions violation, and an
+// authorization error on reconnect. nats.go calls this on a goroutine with no
+// recover, so reading sub unguarded kills the process.
 //
-// A permissions violation is also kept, for the nats_permissions check. The
-// server says exactly once that it refused a subscription and the connection
-// otherwise carries on, so without this the only trace of, say, an agent hidden
-// from service discovery is one log line.
+// A permissions violation is kept for the nats_permissions check, because the
+// server reports it exactly once.
 func (c *Client) handleAsyncError(_ *nats.Conn, sub *nats.Subscription, err error) {
 	if errors.Is(err, nats.ErrPermissionViolation) {
 		c.refusal.Store(&Refusal{Message: err.Error(), At: time.Now()})
@@ -378,12 +344,9 @@ func (c *Client) Publish(subject string, data []byte) error {
 	return nil
 }
 
-// PublishTelemetry publishes a message to JetStream asynchronously
-// (fire-and-forget). It is used for metrics, service status and inventory.
-//
-// It returns as soon as the message is queued. A publish the server rejects, or
-// whose ack does not arrive within telemetryAckTimeout, is logged by the error
-// handler set in NewClient. nats.go retries a publish that gets no responders.
+// PublishTelemetry publishes a message to JetStream asynchronously and returns as
+// soon as it is queued. The error handler set in NewClient logs a publish that is
+// rejected or not acknowledged within telemetryAckTimeout.
 func (c *Client) PublishTelemetry(subject string, data []byte) error {
 	if _, err := c.js.PublishAsync(subject, data); err != nil {
 		// Queueing usually fails because too many publishes are in flight.
@@ -456,11 +419,8 @@ func (c *Client) Flush() error {
 }
 
 // ForceReconnect drops the current connection and reconnects, keeping existing
-// subscriptions (the client re-sends them on reconnect).
-//
-// This is how a freshly written .creds file takes effect without restarting the
-// agent: UserCredentials reads the file on every connect, so the reconnect picks
-// up whatever is on disk now.
+// subscriptions. This is how a new .creds file takes effect: UserCredentials reads
+// the file on every connect.
 func (c *Client) ForceReconnect() error {
 	c.logger.Info("Forcing NATS reconnect to pick up new credentials")
 	return c.conn.ForceReconnect()

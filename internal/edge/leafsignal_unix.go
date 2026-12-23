@@ -10,18 +10,14 @@ import (
 	"syscall"
 )
 
-// SignalLeafReload sends SIGHUP to the separately supervised leaf whose pid is
-// in pidFile: nats-server's own "reload your config" signal, the same thing
-// `nats-server --signal reload` sends.
+// SignalLeafReload sends SIGHUP, nats-server's own reload signal, to the
+// separately supervised leaf whose pid is in pidFile.
 //
-// The pid file is the `pid_file` line the generated conf carries, so a leaf
-// started from a conf written before that line existed has none. That is the
-// common first-run case after an upgrade, and the answer is to restart the leaf
-// once -- after which every later change reaches it with no restart at all.
+// A leaf started from a conf without a `pid_file` line has no pid file; restart
+// it once.
 //
-// It refuses its own pid. An embedded leaf writes the agent's pid to the same
-// file, and a box switched from embedded to separate can be left holding it;
-// SIGHUP to a process that does not handle it terminates the process.
+// It refuses its own pid. A box switched from an embedded leaf to a separate one
+// can still have the agent's pid in the file, and SIGHUP would terminate it.
 func SignalLeafReload(pidFile string) error {
 	raw, err := os.ReadFile(pidFile)
 	if err != nil {

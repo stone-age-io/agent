@@ -15,13 +15,11 @@ import (
 // `nats_user`.
 const nebulaHostsCollection = "nebula_hosts"
 
-// nebulaHostRecord is this agent's Nebula identity. Updated is the drift signal;
-// ConfigYAML is the config itself, which embeds the host's private key and is
-// therefore only ever requested once Updated says it moved.
+// nebulaHostRecord is this agent's Nebula identity. ConfigYAML embeds the host's
+// private key, so it is requested only once Updated says it moved.
 //
 // For a device-held key (DeviceKey) the config embeds no key: pki.key is a path,
-// which deviceNebulaConfig points at the local key, and PublicKey is what the
-// platform signed.
+// which deviceNebulaConfig points at the local key.
 type nebulaHostRecord struct {
 	ConfigYAML string `json:"config_yaml"`
 	Updated    string `json:"updated"`
@@ -29,15 +27,8 @@ type nebulaHostRecord struct {
 	PublicKey  string `json:"public_key"`
 }
 
-// NebulaSource reads this agent's Nebula config from the platform.
-//
-// It is a distinct type rather than more methods on Client because `Fetch` means
-// something specific to the nebula package and nothing in particular to a
-// credential client. It shares Client's authentication deliberately: a thing has
-// one platform identity, and duplicating the session handling to read a second
-// record off the same login would be silly. The argument in
-// docs/nebula-design.md against a shared library is about sharing across
-// repositories, not within one binary.
+// NebulaSource reads this agent's Nebula config from the platform, over Client's
+// session: a thing has one platform identity.
 type NebulaSource struct {
 	client *Client
 }
@@ -49,14 +40,9 @@ func (c *Client) NebulaSource() *NebulaSource {
 
 func (s *NebulaSource) Name() string { return "platform" }
 
-// Fetch returns the Nebula config the platform currently holds for this agent,
-// or reports it unchanged.
-//
-// Same shape, and same reasoning, as Client.Sync: refresh the session without
-// expanding anything, probe only the `updated` timestamp, and read the body only
-// when that revision has moved. A Nebula config carries the host's private key
-// inline — Nebula's PKI requires it there — so the routine path must not pull it
-// across the network just to discover nothing changed.
+// Fetch returns the Nebula config the platform holds for this agent, or reports it
+// unchanged. Like Client.Sync it probes the `updated` timestamp and reads the
+// body, which holds a private key, only when that moved.
 //
 // An empty knownRevision means the caller has nothing yet, and skips the probe.
 func (s *NebulaSource) Fetch(knownRevision string) (nebula.Fetched, error) {

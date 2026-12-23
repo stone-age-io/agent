@@ -11,14 +11,8 @@ import (
 )
 
 // session is what the agent keeps between runs so it does not need the thing's
-// password again: the platform auth token, and the revision of the credential it
-// already holds.
-//
-// The token is a bearer credential in its own right, so the file is written 0600
-// like the .creds beside it. It replaces keeping the thing's password in the
-// service environment for the life of the device, which is the stronger secret
-// and — as a machine-level environment variable on Windows — the more widely
-// readable one.
+// password again: the platform auth token, and the revisions of what it already
+// holds. The token is a bearer credential, so the file is written 0600.
 type session struct {
 	Token         string `json:"token"`
 	CredsRevision string `json:"creds_revision"`
@@ -30,13 +24,8 @@ type session struct {
 	NebulaRevision string `json:"nebula_revision"`
 
 	// HubDomain is the hub's JetStream domain, cached from the last leaf-config
-	// fetch. It is not a secret and not a revision — it is here because it is the
-	// one thing the edge needs that arrives only over HTTP, and an edge that
-	// cannot reach the platform still has to bring its buckets up.
-	//
-	// Without this the value never reached the running agent at all: the
-	// one-shot bootstrap fetched it, wrote nats-leaf.conf (which does not carry
-	// it), and exited, so twin sync disabled itself on every start.
+	// fetch, so an edge that cannot reach the platform can still sync its
+	// buckets. nats-leaf.conf does not carry it.
 	HubDomain string `json:"hub_domain"`
 }
 

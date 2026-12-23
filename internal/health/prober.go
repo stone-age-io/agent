@@ -19,18 +19,10 @@ const (
 
 // Prober runs a Registry on an interval and caches the latest Report.
 //
-// WHY CACHED RATHER THAN ON DEMAND. A readiness endpoint is polled by things
-// that restart containers. Running the checks inside the request would mean a
-// NATS dial per probe (so a probe rate that scales with an unrelated setting),
-// and — worse — a slow check would blow the prober's own timeout and be read as
-// "unready", killing a container whose only problem is that the diagnostic was
-// slow. Decoupling the two means the endpoint always answers instantly with a
-// recent answer, and a check that hangs shows up as a stale report rather than
-// as an outage.
-//
-// The staleness that buys is real and bounded: a report can be up to one
-// interval old. Report.Checked carries the timestamp so a reader can see that
-// for themselves rather than having to know the interval.
+// Cached, because a readiness endpoint is polled by things that restart
+// containers. A check run inside the request could exceed the poller's timeout and
+// get a working process killed. A report can be up to one interval old;
+// Report.Checked says how old.
 type Prober struct {
 	reg      *Registry
 	version  string
@@ -39,16 +31,9 @@ type Prober struct {
 	started  time.Time
 	snap     atomic.Pointer[Report]
 
-	// Two hooks, because they answer different questions and collapsing them
-	// gets one of the two wrong.
-	//
-	// onRefresh fires after every probe: metrics must track the latest report,
-	// and a gauge that only updated on a transition would sit stale for as long
-	// as nothing changed — indistinguishable from a wedged prober.
-	//
-	// onChange fires only when the ready flag flips, because that is what a log
-	// line is for. Logging every probe would write a line every interval
-	// forever and bury the one that mattered.
+	// onRefresh fires after every probe, so metrics track the latest report.
+	// onChange fires only when the ready flag flips, which is what a log line is
+	// for.
 	onRefresh func(*Report)
 	onChange  func(*Report)
 }
@@ -78,13 +63,8 @@ func (p *Prober) OnRefresh(fn func(*Report)) { p.onRefresh = fn }
 func (p *Prober) OnChange(fn func(*Report)) { p.onChange = fn }
 
 // Start runs the checks once synchronously, then keeps them refreshed in the
-// background until ctx is cancelled.
-//
-// The first run is synchronous so that by the time Start returns there is
-// always a Report to serve. Otherwise the first probe — which for a container
-// orchestrator arrives immediately — would race the first refresh and read a
-// nil snapshot, and "no data yet" is indistinguishable from "not ready" at the
-// HTTP layer.
+// background until ctx is cancelled. Synchronously, so there is always a Report to
+// serve by the time Start returns.
 func (p *Prober) Start(ctx context.Context) {
 	p.refresh(ctx)
 	go func() {
@@ -119,12 +99,9 @@ func (p *Prober) refresh(ctx context.Context) {
 // Snapshot returns the most recent Report, or nil before the first run.
 func (p *Prober) Snapshot() *Report { return p.snap.Load() }
 
-// statusCode is the HTTP status a readiness response should carry: 200 when
-// ready, 503 when not.
-//
-// Warnings return 200 on purpose. A probe's only lever is to restart or
-// de-register the process, and neither fixes "you have not set an encryption
-// key" — it would just take a working deployment offline over a note.
+// statusCode is the HTTP status a readiness response should carry: 200 when ready,
+// 503 when not. Warnings are 200, because a prober can only restart or de-register
+// the process, and neither fixes a warning.
 func statusCode(rep *Report) int {
 	if rep == nil || !rep.Ready {
 		return http.StatusServiceUnavailable

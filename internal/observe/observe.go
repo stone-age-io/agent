@@ -1,15 +1,8 @@
-// Package observe serves this agent's readiness and metrics over HTTP.
+// Package observe serves this agent's readiness and metrics over HTTP. The caller
+// supplies the checks and collectors.
 //
-// It is deliberately not edge-specific. The checks and collectors are supplied
-// by the caller, so a gateway registers leaf checks and a plain device
-// registers whatever it can answer — the serving, the prober, the token and the
-// listener are the same either way.
-//
-// WHY LOCAL HTTP AT ALL, when the agent already reports over NATS. Because the
-// NATS report travels over the link that breaks. A device whose uplink is down
-// is exactly the device you want to ask "are you alright", and `cmd.health`
-// goes quiet at precisely that moment. These endpoints are scraped on the box,
-// or from the LAN, and keep answering through a WAN outage.
+// Local HTTP, because cmd.health travels over the link that breaks. These
+// endpoints keep answering on the box, or from the LAN, through a WAN outage.
 package observe
 
 import (
@@ -94,19 +87,10 @@ func (s *Server) Report() *health.Report {
 }
 
 // Start begins probing and, when an address is configured, serves /ready and
-// /metrics on it.
-//
-// The listener is opt-in and the prober is not. Running the checks costs
-// nothing and means the log carries a readiness transition even on a box with
-// no monitoring; opening a port on an appliance is a decision someone should
-// have made on purpose.
+// /metrics on it. Without an address the checks still run and still log.
 func (s *Server) Start(ctx context.Context) {
-	// NOT in a goroutine. Prober.Start runs the checks once synchronously and
-	// only then returns, which is what guarantees there is a report to serve
-	// the moment anything asks — /ready on the first scrape, and cmd.health on
-	// the first request after the agent subscribes. Wrapping this in `go` gave
-	// that away for nothing: every check here reads state the process already
-	// holds, so the first round costs microseconds.
+	// NOT in a goroutine. Prober.Start runs the checks once before it returns,
+	// which guarantees there is a report the moment anything asks.
 	s.prober.Start(ctx)
 
 	if s.addr == "" {

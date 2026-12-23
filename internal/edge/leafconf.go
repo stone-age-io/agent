@@ -38,25 +38,16 @@ type leafConfParams struct {
 
 // leafConf turns a platform leaf config into the contents of nats-leaf.conf.
 //
-// THIS IS THE ONE PLACE THAT DECIDES WHAT THE FILE SAYS. `agent -leaf-config`
-// writes its output, and the scheduled refresh compares its output byte for
-// byte with the file on disk to decide whether anything changed. Two builders
-// would disagree about something trivial -- a comment, a path -- and the
-// refresh would then rewrite the file and reload the leaf on every run.
+// THIS IS THE ONE PLACE THAT DECIDES WHAT THE FILE SAYS. The scheduled refresh
+// compares its output byte for byte with the file on disk, so a second builder
+// would rewrite the file and reload the leaf on every run.
 //
 // confDir is the directory the conf lives in; credsFile is nats.auth.creds_file,
-// of which only the base name is used, because WriteLeafConfig puts the creds
-// beside the conf. mqttListen is platform.leaf_mqtt. It comes from the agent's
-// config, not the platform, and BOTH callers must pass it, or the refresh would
-// rebuild the file without the block and drop MQTT at the next JWT change.
+// of which only the base name is used. mqttListen is platform.leaf_mqtt, and
+// every caller must pass it, or the refresh would drop the mqtt block.
 //
-// EVERY PATH IN THE FILE IS ABSOLUTE. nats-server resolves a relative
-// `credentials`, `store_dir` or `pid_file` against its own working directory,
-// not the config file's, so a relative one points somewhere else the moment the
-// leaf runs with a different cwd -- embedded under a service manager, or
-// supervised separately. So all three are computed here from confDir, with
-// filepath.Abs, when the file is written. The platform applies the same rule to
-// `nats export` (its ADR 0001).
+// EVERY PATH IN THE FILE IS ABSOLUTE. nats-server resolves a relative one against
+// its own working directory, not the config file's.
 func leafConf(lc *platform.LeafConfig, confDir, credsFile, mqttListen string) (string, error) {
 	dir, err := filepath.Abs(confDir)
 	if err != nil {
@@ -91,25 +82,16 @@ func buildLeafConf(p leafConfParams) string {
 	fmt.Fprintf(&b, "operator: %q\n\n", p.OperatorJWT)
 	b.WriteString("resolver: MEMORY\n")
 
-	// Two entries, both mandatory.
+	// Two entries, both mandatory. The operator JWT names the system account,
+	// and with resolver: MEMORY nats-server can find it only here. Without it
+	// the server fails with "error resolving system account: account missing".
 	//
-	// The org account is what this edge actually uses. The system account is
-	// named inside the operator JWT, and nats-server resolves it while
-	// constructing the server — with resolver: MEMORY there is nowhere else to
-	// fetch it from, so preloading only the org account fails outright with
-	// "error resolving system account: account missing", before JetStream is
-	// even reached. pb-nats preloads it into the hub's config for the same
-	// reason (see its generateOperatorConf).
+	// The system account's JWT is public trust material. It does not give the
+	// edge a $SYS identity: that needs a $SYS *user* credential, which is never
+	// served to a leaf node.
 	//
-	// This preloads the system account's JWT, which is public trust material
-	// like the operator and org account JWTs already here. It does NOT give the
-	// edge a $SYS identity: connecting as the system account needs a $SYS *user*
-	// credential, which is never served to a leaf node. "No local $SYS" still
-	// holds — monitoring is the localhost HTTP port below, not a $SYS user.
-	//
-	// The org account's JWT is also where NATS user revocations live: pb-nats
-	// re-signs it with the revocation list. That is why the agent re-reads it on
-	// a timer and reloads the leaf when it moves — see refresh.go.
+	// The org account's JWT is also where NATS user revocations live, which is
+	// why refresh.go keeps it current.
 	b.WriteString("resolver_preload: {\n")
 	fmt.Fprintf(&b, "  %s: %q\n", p.AccountPub, p.AccountJWT)
 	fmt.Fprintf(&b, "  %s: %q\n", p.SysAccountPub, p.SysAccountJWT)

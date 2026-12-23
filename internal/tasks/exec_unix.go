@@ -37,13 +37,9 @@ func runScript(ctx context.Context, path string, timeout time.Duration) (string,
 	return runProcess(ctx, timeout, path)
 }
 
-// killTreeOnCancel makes a timeout (or shutdown) kill everything the command
-// started, not just the process runProcess started. The command gets its own
-// process group, and cancelling kills the group.
-//
-// Only cancellation does this. A command that exits on its own and leaves a
-// daemon behind -- a script that starts a service -- is left alone, and a
-// well-behaved daemon has moved to its own session by then anyway.
+// killTreeOnCancel makes a timeout or shutdown kill everything the command
+// started, through its own process group. A command that exits on its own and
+// leaves a daemon behind is left alone.
 func killTreeOnCancel(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

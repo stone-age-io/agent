@@ -1,14 +1,8 @@
 package tasks
 
-// The cmd.exec gate, shared by every platform. The platform files
-// (exec_unix.go, exec_windows.go) say only how to run a process: which shell
-// runs an allowlisted command line, and how a script file is started.
-//
-// The gate lives here, once, because it used to be copied into both platform
-// files, and the copies shared a hole: a request like `$(anything)/deploy.sh`
-// was allowed because a deploy.sh existed in the scripts directory, and then
-// the raw request string went to `bash -c`. See ExecuteCommand for the two
-// rules that close it.
+// The cmd.exec gate, in one copy for every platform. The platform files
+// (exec_unix.go, exec_windows.go) say only how to start a process. Do not split
+// the gate between them.
 
 import (
 	"bytes"
@@ -24,18 +18,14 @@ import (
 	"go.uber.org/zap"
 )
 
-// ExecuteCommand runs a request that names a script in scriptsDir or an entry
-// in allowedCommands, and nothing else.
+// ExecuteCommand runs a request that names a script in scriptsDir or an entry in
+// allowedCommands, and nothing else.
 //
 // THE CALLER'S STRING NEVER REACHES A SHELL. A script request must be a bare
-// filename; the agent builds the path itself and starts that file directly,
-// with no shell parsing anything. An allowlisted command runs the operator's
-// allowlist ENTRY, not the request, so a request that differs from it only in
-// whitespace -- a newline that would split the line into two commands and
-// drop a trailing flag, say -- runs exactly what the operator wrote.
-//
-// Scripts are checked first, so a request naming one is never looked up in the
-// allowlist and never handed to a shell.
+// filename, and the agent starts that file directly. An allowlisted command runs
+// the operator's allowlist ENTRY, not the request, so a request that differs in
+// whitespace, such as a newline that would split the line in two, runs exactly
+// what the operator wrote.
 func (e *Executor) ExecuteCommand(command string, allowedCommands []string, scriptsDir string, timeout time.Duration) (string, int, error) {
 	var output string
 	var exitCode int
@@ -70,14 +60,12 @@ func (e *Executor) ExecuteCommand(command string, allowedCommands []string, scri
 	return output, exitCode, nil
 }
 
-// scriptPath returns the file to run for a script request, and whether the
-// request names one: a bare filename with the platform's script extension, of
-// a regular file directly inside scriptsDir.
+// scriptPath returns the file to run for a script request, and whether the request
+// names one: a bare filename with the platform's script extension, of a regular
+// file directly inside scriptsDir.
 //
-// Bare means bare. Anything filepath.Base would shorten -- a separator, a
-// drive letter, a `..` -- is refused rather than reduced to its last element,
-// because reducing it is exactly how the old check came to approve a string
-// it then did not run.
+// Anything filepath.Base would shorten is refused, never reduced to its last
+// element: that would approve a string other than the one requested.
 func scriptPath(command, scriptsDir string) (string, bool) {
 	if scriptsDir == "" || filepath.Ext(command) != scriptExt {
 		return "", false
@@ -107,13 +95,9 @@ func allowedCommand(command string, allowedCommands []string) (string, bool) {
 	return "", false
 }
 
-// pipeWaitDelay bounds how long runProcess waits for output after the process
-// it started has exited or been killed. Something the process left behind --
-// a `sleep` bash was waiting on, a daemon a script started without
-// redirecting it -- inherits stdout and holds the pipe open, and without a
-// bound Run waits for it to close. That made the timeout a suggestion: a
-// killed shell still waited out its child, and a script that exited while
-// leaving a daemon behind held the handler for as long as the daemon lived.
+// pipeWaitDelay bounds how long runProcess waits for output after its process has
+// exited or been killed. A child left behind, such as a daemon a script started,
+// inherits stdout and would otherwise hold the handler past the timeout.
 const pipeWaitDelay = time.Second
 
 // runProcess runs name with args under timeout, returning the combined output

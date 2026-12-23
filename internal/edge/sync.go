@@ -11,28 +11,19 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// Edge sync moves KV buckets between this site's JetStream domain and the hub,
-// in two directions with two mechanisms. See twin.go for why each direction uses
-// the mechanism it does — the reasoning predates the lists and is unchanged by
-// them.
+// Edge sync moves KV buckets between this site's JetStream domain and the hub.
+// twin.go says why each direction uses the mechanism it does.
 //
-//	mirror  hub -> edge. Server-maintained; the agent only declares it and then
-//	        has no part in the data path. The edge never writes it, so reads keep
-//	        serving last-known values while the link is down.
-//
+//	mirror  hub -> edge. Server-maintained; the agent only declares it. Reads
+//	        keep serving last-known values while the link is down.
 //	relay   edge -> hub. The agent watches the local bucket and publishes each
-//	        change up without waiting for the answer, retrying what fails.
+//	        change up, retrying what fails.
 //
-// A bucket belongs to exactly one direction. Config refuses to start otherwise
-// (config.validateSyncConfig) — with two built-in buckets that was structural,
-// and with a list it has to be a check.
+// A bucket belongs to exactly one direction (config.validateSyncConfig).
 
-// Bucket is one declared sync entry.
-//
-// There is no field for a different name at the far end, deliberately: the
-// console and the rule engine read one bucket name for the whole organization.
-// Why the upstream direction is a relay rather than a native source is a
-// separate question, answered in twin.go.
+// Bucket is one declared sync entry. There is no field for a different name at
+// the far end: the console and the rule engine read one bucket name for the whole
+// organization.
 type Bucket struct {
 	Name string
 
@@ -53,12 +44,8 @@ type entry struct {
 	Bucket
 	direction string
 
-	// preset marks the two twin buckets. It is the ONE privilege a preset entry
-	// has: it may create its hub-side bucket. A user-declared bucket may not,
-	// because a typo in one site's YAML would otherwise materialise a stream at
-	// the shared hub with whatever retention that site happened to guess, and
-	// the console would then adopt it. A typo that creates a LOCAL bucket is
-	// that one site's problem, so local creation is allowed for everything.
+	// preset marks the two twin buckets. Only they may create their hub-side
+	// bucket; see hubBucket.
 	preset bool
 }
 
@@ -89,30 +76,16 @@ func kvFilterSubject(bucket, keys string) string {
 }
 
 // syncRetryInterval is how often a bucket that could not be wired up is tried
-// again. A var so tests can shrink it, exactly like twinRetryInterval.
-//
-// A constant rather than a config key, for the same reason monitorURL is one:
-// there is no deployment where a different number is right, and a key here
-// would be a second control that can disagree with nothing. Sixty seconds is
-// below anyone's patience for "I created the bucket, why is it still down" and
-// far above the cost of two JetStream lookups.
+// again. A var so tests can shrink it. Not a config key: no deployment needs a
+// different number.
 var syncRetryInterval = 60 * time.Second
 
 // startSync wires up every declared bucket, starts the relays, and keeps
 // retrying whatever would not come up.
 //
-// Best-effort throughout, in the same spirit as the heartbeat: a bucket that
-// cannot be brought up is logged, recorded as down for /ready and /metrics, and
-// skipped. Config sync and the local bus must keep working even when the data
-// plane cannot, and an agent that refused to start over a hub bucket would be
-// one nobody could ask what went wrong.
-//
-// THE RETRY IS WHY THIS IS NOT A ONE-SHOT. Wiring used to be attempted exactly
-// once, at startup, so the ordinary deployment sequence — install the gateway,
-// then create the bucket at the hub — left the site reporting that bucket down
-// until somebody restarted the agent. Relays already healed themselves once
-// started (relay.supervise) and mirrors are maintained by the server; it was
-// only the wiring step that had no second chance.
+// Best-effort: a bucket that cannot be brought up is logged, reported as down and
+// skipped. The retry matters because the ordinary order is to install the gateway
+// first and create the hub bucket after.
 func startSync(ctx context.Context, nc *nats.Conn, cfg *Config, st *state) {
 	entries := plan(cfg)
 	if len(entries) == 0 {
@@ -170,14 +143,10 @@ type wiring struct {
 	handle *syncEntry
 }
 
-// wireDown attempts every entry that is not currently up, and leaves the rest
-// alone.
+// wireDown attempts every entry that is not currently up.
 //
-// Skipping the ones that are up is the whole correctness requirement here. A
-// second ensureMirror on a healthy mirror would be harmless, but a second
-// startRelay would open a second watcher on the same bucket and relay every
-// change twice — which is not a conflict (one writer still owns the bucket) but
-// doubles the hub's write rate for ever, silently.
+// It MUST skip the ones that are up. A second startRelay would open a second
+// watcher on the same bucket and double the hub's write rate for ever, silently.
 func wireDown(ctx context.Context, localJS, hubJS jetstream.JetStream, cfg *Config, st *state, ws []wiring) {
 	for _, w := range ws {
 		if st.syncIsUp(w.handle) {
@@ -201,13 +170,9 @@ func wireDown(ctx context.Context, localJS, hubJS jetstream.JetStream, cfg *Conf
 	}
 }
 
-// retryWiring re-attempts the entries that are down, until they are not.
-//
-// It only ever looks at entries that are DOWN; wireDown skips the rest, so the
-// loop costs nothing once everything is up. That also means it never notices a
-// hub bucket deleted under an entry that is already up. It does not need to: a
-// mirror recovers by itself when its source is recreated (nats-server 2.15), and
-// a relay's failed writes sit in its pending set until the hub accepts them.
+// retryWiring re-attempts the entries that are down. It does not notice a hub
+// bucket deleted under an entry that is up, and need not: a mirror recovers when
+// its source is recreated (nats-server 2.15), and a relay retries its writes.
 func retryWiring(ctx context.Context, localJS, hubJS jetstream.JetStream, cfg *Config, st *state, ws []wiring) {
 	ticker := time.NewTicker(syncRetryInterval)
 	defer ticker.Stop()
@@ -230,13 +195,8 @@ func failAll(st *state, entries []entry, format string, args ...any) {
 	}
 }
 
-// markDown records an entry as not syncing, and says so once.
-//
-// The log line is suppressed when the reason has not changed since the last
-// one: wireDown runs on a timer, and a hub bucket that does not exist fails
-// with the same message every minute for as long as nobody creates it. The
-// state is still updated every time, so /ready and /metrics stay current — it
-// is only the log that goes quiet.
+// markDown records an entry as not syncing. It logs only when the reason has
+// changed, because wireDown runs every minute.
 func markDown(st *state, h *syncEntry, e entry, format string, args ...any) {
 	detail := fmt.Sprintf(format, args...)
 	if st.shouldLogDown(h, detail) {
@@ -248,17 +208,13 @@ func markDown(st *state, h *syncEntry, e entry, format string, args ...any) {
 // hubBucket opens the far end of an entry, and is the ONE place that decides
 // whether the agent may create a bucket at the hub.
 //
-// A preset entry may, because the platform knows those two names and their
-// shape. A user-declared one may not: a typo in one site's YAML that creates a
-// local bucket is that site's problem, but one that creates a hub bucket is
-// everyone's, with whatever retention that site happened to guess, and the
-// console then adopts it.
+// A preset entry may: the platform knows its name and shape. A user-declared one
+// may not, because a typo in one site's YAML would create a bucket everyone
+// shares.
 //
-// **Both directions must come through here.** The mirror path originally did
-// not, and the result was silent in exactly the way this whole feature is meant
-// not to be: JetStream cannot validate a cross-domain mirror source when the
-// stream is created, so a mirror of a hub bucket that does not exist is accepted,
-// reports healthy, and receives nothing for ever.
+// **Both directions must come through here.** JetStream cannot validate a
+// cross-domain mirror source at creation, so a mirror of a hub bucket that does
+// not exist is accepted, reports healthy, and receives nothing for ever.
 func hubBucket(ctx context.Context, hubJS jetstream.JetStream, e entry) (jetstream.KeyValue, error) {
 	if e.preset {
 		kv, err := openOrCreateKV(ctx, hubJS, bucketConfig(e.Name, description(e)))
@@ -280,19 +236,14 @@ func hubBucket(ctx context.Context, hubJS jetstream.JetStream, e entry) (jetstre
 }
 
 // ensureMirror creates the local bucket as a mirror of the hub's, if it is
-// absent. A mirror is configured entirely on the receiving side, so there is no
-// hub-side stream to mutate and no race between sites.
+// absent. A mirror is configured entirely on the receiving side, so sites cannot
+// race each other.
 //
-// An existing bucket is left alone and reported, never repaired. These buckets
-// are shared with operators and the console, so an agent that recreated one from
-// a config file would be destroying data to satisfy a declaration. Both
-// mismatches it can detect are reported as DOWN rather than as a warning beside
-// a green check, because in both cases the declared configuration is not the one
-// in effect.
+// An existing bucket that disagrees is reported as down, never repaired: these
+// buckets are shared, and recreating one would destroy data.
 //
-// The hub side is checked FIRST, and on every start rather than only when the
-// local bucket is absent: a local mirror that already exists is just as empty as
-// a new one when the thing it mirrors is not there.
+// The hub side is checked first, on every attempt: a local mirror is empty when
+// the bucket it mirrors is not there.
 func ensureMirror(ctx context.Context, localJS, hubJS jetstream.JetStream, e entry, hubDomain string) error {
 	if _, err := hubBucket(ctx, hubJS, e); err != nil {
 		return err
@@ -368,12 +319,8 @@ func description(e entry) string {
 	}
 }
 
-// startRelay opens both ends of an upstream entry and starts its pump.
-//
-// The hub side must already exist unless this is a preset entry; see entry.preset.
-//
-// It takes a reporting closure rather than the state, so the relay's only tie to
-// readiness is one function of one int.
+// startRelay opens both ends of an upstream entry and starts its pump. The hub
+// side must already exist unless this is a preset entry; see hubBucket.
 func startRelay(ctx context.Context, localJS, hubJS jetstream.JetStream, e entry, hubDomain string, report func(pending int)) error {
 	hub, err := hubBucket(ctx, hubJS, e)
 	if err != nil {

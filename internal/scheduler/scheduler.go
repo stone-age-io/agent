@@ -76,12 +76,9 @@ func New(
 	leafRefresher LeafRefresher,
 	ctx context.Context,
 ) (*Scheduler, error) {
-	// No job overlaps itself. gocron otherwise starts a job on schedule even
-	// while its last run is still going, and some can outlast their interval:
-	// a Nebula sync waits up to verify_timeout (5m at most) on a 1m minimum
-	// interval. The syncs hold locks, so extra runs did not corrupt anything --
-	// they queued behind the lock and then ran back to back. Reschedule skips
-	// the tick instead.
+	// No job overlaps itself: a run still going at its next tick skips that tick.
+	// A Nebula sync, for one, can take longer than its interval, and the runs
+	// would otherwise queue on its lock.
 	s, err := gocron.NewScheduler(
 		gocron.WithGlobalJobOptions(gocron.WithSingletonMode(gocron.LimitModeReschedule)),
 	)
@@ -200,7 +197,7 @@ func (s *Scheduler) scheduleTasks() error {
 		}
 	}
 
-	// Schedule heartbeat task WITH PANIC RECOVERY AND CONTEXT CHECK
+	// Schedule heartbeat task
 	if s.config.Tasks.Heartbeat.Enabled {
 		_, err := s.scheduler.NewJob(
 			gocron.DurationJob(s.config.Tasks.Heartbeat.Interval),
@@ -215,7 +212,7 @@ func (s *Scheduler) scheduleTasks() error {
 			zap.Duration("interval", s.config.Tasks.Heartbeat.Interval))
 	}
 
-	// Schedule system metrics task WITH PANIC RECOVERY AND CONTEXT CHECK
+	// Schedule system metrics task
 	if s.config.Tasks.SystemMetrics.Enabled {
 		_, err := s.scheduler.NewJob(
 			gocron.DurationJob(s.config.Tasks.SystemMetrics.Interval),
@@ -230,7 +227,7 @@ func (s *Scheduler) scheduleTasks() error {
 			zap.Duration("interval", s.config.Tasks.SystemMetrics.Interval))
 	}
 
-	// Schedule service check task WITH PANIC RECOVERY AND CONTEXT CHECK
+	// Schedule service check task
 	if s.config.Tasks.ServiceCheck.Enabled {
 		_, err := s.scheduler.NewJob(
 			gocron.DurationJob(s.config.Tasks.ServiceCheck.Interval),
@@ -245,7 +242,7 @@ func (s *Scheduler) scheduleTasks() error {
 			zap.Duration("interval", s.config.Tasks.ServiceCheck.Interval))
 	}
 
-	// Schedule inventory task WITH PANIC RECOVERY AND CONTEXT CHECK (but run it once immediately first)
+	// Schedule inventory task (but run it once immediately first)
 	if s.config.Tasks.Inventory.Enabled {
 		// Run immediately on startup (wrapped with panic recovery)
 		startupTask := s.wrapTaskWithRecovery("inventory_startup", func() {
@@ -267,7 +264,7 @@ func (s *Scheduler) scheduleTasks() error {
 			zap.Duration("interval", s.config.Tasks.Inventory.Interval))
 	}
 
-	// Schedule credential sync WITH PANIC RECOVERY AND CONTEXT CHECK.
+	// Schedule credential sync.
 	// Only for platform-managed agents — credsSyncer is nil for every other auth
 	// type, and the startup sync in agent.New has already run one pass.
 	if s.credsSyncer != nil && s.config.Platform.SyncInterval > 0 {
@@ -282,12 +279,9 @@ func (s *Scheduler) scheduleTasks() error {
 			zap.Duration("interval", s.config.Platform.SyncInterval))
 	}
 
-	// Schedule the Nebula config sync WITH PANIC RECOVERY AND CONTEXT CHECK.
-	// Only when the overlay is enabled; nebulaSyncer is nil otherwise.
-	//
-	// This interval is the revocation latency for this device: Nebula refuses a
-	// blocklisted certificate only once the peer has re-read its config, and this
-	// is what re-reads it. See config.validateNebula for the bounds.
+	// Schedule the Nebula config sync, only when the overlay is enabled. This
+	// interval is the revocation latency for this device; see
+	// config.validateNebula for the bounds.
 	if s.nebulaSyncer != nil {
 		_, err := s.scheduler.NewJob(
 			gocron.DurationJob(s.config.Nebula.SyncInterval),
@@ -300,15 +294,11 @@ func (s *Scheduler) scheduleTasks() error {
 			zap.Duration("interval", s.config.Nebula.SyncInterval))
 	}
 
-	// Schedule the leaf preload refresh WITH PANIC RECOVERY AND CONTEXT CHECK.
-	// Only on a gateway: leafRefresher is nil unless a generated nats-leaf.conf
-	// sits beside the creds file of a platform-managed agent. 0 turns the timer
-	// off; cmd.leaf_refresh still runs it on demand.
+	// Schedule the leaf preload refresh, only on a gateway with a generated
+	// nats-leaf.conf. 0 turns the timer off; cmd.leaf_refresh still runs it.
 	//
-	// Like nebula_sync, this interval is a revocation latency: a device revoked
-	// at the hub keeps connecting at this site's leaf until this runs. The first
-	// run is one interval after start, not at start -- an embedded leaf is still
-	// coming up then, and one started from the file just loaded what is in it.
+	// This interval is a revocation latency too. The first run is one interval
+	// after start, because an embedded leaf is still coming up at start.
 	if s.leafRefresher != nil && s.config.Platform.LeafRefreshInterval > 0 {
 		_, err := s.scheduler.NewJob(
 			gocron.DurationJob(s.config.Platform.LeafRefreshInterval),
@@ -327,14 +317,9 @@ func (s *Scheduler) scheduleTasks() error {
 
 // Start begins executing scheduled tasks.
 //
-// gocron's Start and Shutdown must never overlap. Start hands the start to
-// gocron's loop and then waits on a bare receive for the loop to confirm it.
-// If Shutdown lands between the two, the loop sees the shutdown first and
-// never confirms, and Start blocks for ever. Shutdown meanwhile returns nil at
-// once, because the scheduler had not yet marked itself started. In the agent
-// that was Run hanging after a stop that arrived as it started (gocron
-// v2.23.2, scheduler.go Start and selectStart). The lock closes that window.
-// A Start after a finished Shutdown is already a no-op in gocron.
+// gocron's Start and Shutdown must never overlap: if Shutdown lands while Start
+// waits for the loop to confirm, Start blocks for ever (gocron v2.23.2,
+// selectStart). The lock closes that window.
 func (s *Scheduler) Start() {
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
@@ -375,15 +360,11 @@ func (s *Scheduler) publishHeartbeat(code string) {
 }
 
 // syncCredentials renews the platform session token and adopts a credential the
-// platform has re-minted — an operator pressing Regenerate, or a rotation
-// triggered from elsewhere in the fleet.
+// platform has re-minted. It never touches NATS, so it also heals a device whose
+// NATS credential was rejected.
 //
-// It is also how a device with rejected credentials heals itself: this path never
-// touches NATS, so it keeps working while the NATS connection does not.
-//
-// Failures are warnings. The credential on disk is usually still good, the next
-// run will retry, and the platform being unreachable is not the agent's problem
-// to escalate.
+// Failures are warnings: the credential on disk is usually still good, and the
+// next run retries.
 func (s *Scheduler) syncCredentials() {
 	changed, err := s.credsSyncer.Sync()
 	if err != nil {
@@ -548,13 +529,9 @@ func (s *Scheduler) publishInventory(code string) {
 		zap.String("os", inventory.OS.Name))
 }
 
-// syncNebula re-reads the Nebula config from its source and adopts it if it
-// moved.
-//
-// Failures are warnings, not errors that stop anything: the overlay keeps running
-// on the config it has, and the next tick tries again. That is the right shape
-// for the common case, which is a platform that is briefly unreachable — quite
-// possibly because the overlay this is trying to maintain is down.
+// syncNebula re-reads the Nebula config from its source and adopts it if it moved.
+// Failures are warnings: the overlay keeps running on the config it has, and the
+// next tick tries again.
 func (s *Scheduler) syncNebula() {
 	changed, err := s.nebulaSyncer.Sync()
 	if err != nil {
@@ -574,12 +551,9 @@ func (s *Scheduler) syncNebula() {
 // refreshLeaf brings the leaf's preloaded account JWT up to date with the
 // platform's.
 //
-// A fetch failure is a warning, for syncCredentials' reason: the leaf keeps
-// running on what it has and the next tick retries. Anything after the fetch is
-// an error, because it means the platform has a newer JWT -- quite possibly a
-// revocation -- that this site is not enforcing, and only a person can fix
-// what stopped it (a leaf that cannot be signalled, a changed operator). The
-// leaf_preload check reports the same thing for as long as it is true.
+// A failed fetch is a warning; the next tick retries. Anything after it is an
+// error: the platform has a newer JWT, quite possibly a revocation, that this site
+// is not enforcing, and only a person can fix what stopped it.
 func (s *Scheduler) refreshLeaf() {
 	// No error with changed true always means reloaded true, so the second
 	// result adds nothing here; cmd.leaf_refresh reports it to its caller.

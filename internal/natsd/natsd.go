@@ -1,27 +1,11 @@
-// Package natsd runs a NATS server inside the Control Plane process.
+// Package natsd runs an ordinary nats-server inside this process, from an ordinary
+// config file. There is no embedded-only mode and no option derived in Go, so
+// moving to an external server is a config change, and every directive in the file
+// is honoured, `cluster` included.
 //
-// The server is an ordinary nats-server. It reads the same nats.conf that
-// `stone-age nats export` writes, and behaves exactly as it would if you ran
-// `nats-server -c nats.conf` yourself. There is no embedded-only mode, no
-// options derived in Go, and no second way for an account JWT to reach it: the
-// NATS support library still publishes account claims over $SYS exactly as it
-// does to an external server.
+// The server's lifetime is the process's: restarting the agent restarts the bus.
 //
-// That sameness is the point. It keeps one code path in the library, keeps the
-// config a real file you can read and edit, and makes moving to an external
-// server a config change rather than a migration.
-//
-// Clustering follows from that sameness rather than being a separate feature:
-// a `cluster` block in nats.conf is honoured like any other directive, so a
-// Control Plane can be one node of a cluster whose other nodes are ordinary
-// external nats-servers. TestEmbeddedServerClustersWithAPeer pins this, because
-// an earlier version of this comment claimed the opposite and nothing in the
-// code ever enforced it.
-//
-// The one thing to know before choosing it: this server's lifetime is the
-// Control Plane's, so restarting the platform takes a cluster node down with
-// it. That is an operational cost to weigh, not a restriction — run the bus as
-// a separate process (the default) wherever it is the wrong trade.
+// The platform has its own copy of this package.
 package natsd
 
 import (
@@ -47,19 +31,12 @@ type Server struct {
 	ns *natsserver.Server
 }
 
-// Start loads confPath, starts a NATS server from it, and waits for it to
-// accept connections.
+// Start loads confPath, starts a NATS server from it, and waits for it to accept
+// connections.
 //
-// clientURL is the address the calling process is configured to dial. It is not
-// used to connect — it is checked against the port the server actually listens
-// on, because the two disagreeing is the one misconfiguration that leaves a
-// process talking to itself and failing. clientURLSetting names the config key
-// clientURL came from (`nats.server_url` in the Control Plane, `nats.local_url`
-// on an edge), so the error can tell the reader which knob to turn.
-//
-// The returned error is intended to be fatal to startup. A process asked for an
-// embedded server that cannot start should say so and stop, not run on in a
-// state where every credential it issues points at nothing.
+// clientURL is the address the calling process dials. It is only checked against
+// the port the server listens on. clientURLSetting names the config key it came
+// from, for the error.
 func Start(confPath, clientURL, clientURLSetting string) (*Server, error) {
 	if _, err := os.Stat(confPath); err != nil {
 		// The agent's own wording. This package is a copy of the platform's, and
@@ -116,12 +93,9 @@ func Start(confPath, clientURL, clientURLSetting string) (*Server, error) {
 
 // waitReady blocks until the server accepts connections, or fails.
 //
-// It polls rather than calling ReadyForConnections(readyTimeout) once, because
-// a server can log a fatal and never become ready — a JetStream store it cannot
-// open, a system account it will not accept — and waiting out the full timeout
-// to then report a recorded fatal turns a one-second failure into a thirty
-// second one. nats-server's Start() returns after a fatal instead of panicking,
-// so the recorded message is the only diagnosis available.
+// It polls, because a server can log a fatal and never become ready. nats-server's
+// Start() returns after a fatal instead of panicking, so the recorded message is
+// the only diagnosis, and polling reports it at once.
 func waitReady(ns *natsserver.Server, logger *logger) error {
 	deadline := time.Now().Add(readyTimeout)
 	for {
@@ -143,14 +117,10 @@ func waitReady(ns *natsserver.Server, logger *logger) error {
 	}
 }
 
-// checkPortsAgree fails when the embedded server listens on a different port
-// from the one the calling process dials.
-//
-// Only the port is compared. Hosts differ legitimately all the time — the
-// server binds 0.0.0.0 while the configured URL names a hostname — but a port
-// mismatch cannot be anything except a mistake, and the symptom is miserable to
-// diagnose: the caller sits retrying forever against a server running in its
-// own process.
+// checkPortsAgree fails when the embedded server listens on a different port from
+// the one the calling process dials, which would leave the caller retrying forever
+// against its own server. Hosts are not compared: the server may bind 0.0.0.0
+// while the URL names a hostname.
 func checkPortsAgree(listenURL, configuredURL, setting, confPath string) error {
 	listenPort, err := portOf(listenURL)
 	if err != nil {
@@ -185,81 +155,10 @@ func portOf(rawURL string) (string, error) {
 	return "4222", nil // NATS default when the URL omits a port
 }
 
-// Stats is the embedded server's own view of itself, for the metrics endpoint.
-//
-// WHY THIS IS IN BOUNDS. Everything here is server-level, not account-level: a
-// NATS server counts its own connections and leaf remotes regardless of which
-// account they authenticated into, and reports its own JetStream store size.
-// None of it requires a credential inside a tenant's account, which is why the
-// Control Plane may publish it while it may not publish, say, the contents of
-// an organization's `twin` bucket.
-//
-// Leafnodes is the number of leaf CONNECTIONS currently attached to this
-// server, across every account it hosts. It is a capacity number rather than a
-// per-tenant availability signal: a tenant asks about its own sites through
-// $SYS.REQ.ACCOUNT.PING.CONNZ, which is scoped to its account and names each
-// leaf by the server_name its agent set, which is the Thing code.
-type Stats struct {
-	Connections int
-	Leafnodes   int
-	// Routes is peer connections to other servers in the same cluster. Not
-	// always zero: Start honours a `cluster` block like any other directive, so
-	// a Control Plane peered with external nodes reports them here. See
-	// TestEmbeddedServerClustersWithAPeer.
-	Routes        int
-	SlowConsumers int64
-	InMsgs        int64
-	OutMsgs       int64
-	InBytes       int64
-	OutBytes      int64
-
-	JetStreamEnabled bool
-	JetStreamMemory  uint64
-	JetStreamStore   uint64
-}
-
-// Stats reports the embedded server's counters. The second return is false when
-// no embedded server is running (the default topology), so the caller can leave
-// the corresponding metrics unpublished rather than exporting zeros that look
-// like a server with no traffic.
-func (s *Server) Stats() (*Stats, bool) {
-	if s == nil || s.ns == nil {
-		return nil, false
-	}
-	vz, err := s.ns.Varz(nil)
-	if err != nil || vz == nil {
-		return nil, false
-	}
-	st := &Stats{
-		Connections:   vz.Connections,
-		Leafnodes:     vz.Leafs,
-		Routes:        vz.Routes,
-		SlowConsumers: vz.SlowConsumers,
-		InMsgs:        vz.InMsgs,
-		OutMsgs:       vz.OutMsgs,
-		InBytes:       vz.InBytes,
-		OutBytes:      vz.OutBytes,
-	}
-	if js := vz.JetStream.Stats; js != nil {
-		st.JetStreamEnabled = true
-		st.JetStreamMemory = js.Memory
-		st.JetStreamStore = js.Store
-	}
-	return st, true
-}
-
-// Reload re-reads the server's config file and applies what nats-server can
-// change in place -- exactly what SIGHUP does to a standalone nats-server.
-//
-// The edge calls it after rewriting resolver_preload, and that is a change
-// nats-server supports: under `resolver: MEMORY` it re-stores the preloads and
-// re-applies each account's claims, which is how a revocation added to the
-// account JWT takes effect. What it refuses -- a changed operator, a moved
-// listen port -- it refuses with an error and leaves the running server as it
-// was.
-//
-// It needs the config file path, which ProcessConfigFile recorded in Start.
-// NoSigs does not matter: it only stops nats-server installing signal handlers.
+// Reload re-reads the server's config file and applies what nats-server can change
+// in place, as SIGHUP does to a standalone one. Under `resolver: MEMORY` that
+// includes the preloaded account JWTs, and so their revocations. What it refuses,
+// such as a changed operator or listen port, leaves the running server as it was.
 func (s *Server) Reload() error {
 	if s == nil || s.ns == nil {
 		return fmt.Errorf("no embedded NATS server is running")
@@ -286,12 +185,11 @@ func (s *Server) Stop() {
 	s.ns.WaitForShutdown()
 }
 
-// logger adapts nats-server's Logger onto the standard library log package,
-// which is what the rest of the binary uses.
+// logger adapts nats-server's Logger onto the standard library log package, which
+// internal/agent redirects to the agent's log.
 //
-// Fatalf deliberately does not exit. nats-server calls it and then returns from
-// Start, so recording the message lets Start report a real reason instead of a
-// bare timeout.
+// Fatalf deliberately does not exit: it records the message, so Start can report a
+// real reason instead of a timeout.
 type logger struct {
 	mu    sync.Mutex
 	fatal string

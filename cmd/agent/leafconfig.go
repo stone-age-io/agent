@@ -13,12 +13,7 @@ import (
 
 // writeLeafConfig implements `agent -leaf-config`: fetch this thing's NATS leaf
 // configuration from the platform and write the two files a stock nats-server
-// needs.
-//
-// It authenticates as the same Thing the agent runs as, over the same client,
-// and the platform serves it because everything in the response is either public
-// trust material or this thing's own credential. There is no gateway flag to set
-// first and no separate kind of record to be.
+// needs. It signs in as the same Thing the agent runs as.
 func writeLeafConfig(configPath string) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {

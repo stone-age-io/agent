@@ -25,24 +25,20 @@ import (
 // DEVICE-HELD KEYS
 //
 // A Thing whose NATS identity or Nebula host was made with device_key holds its
-// own key pair: the platform has only the public half, signs a JWT or a
-// certificate for it, and never stores a seed, a creds_file or a Nebula private
-// key (platform plans/device-held-keys.md). So the agent makes the pair, keeps
-// the private half on disk (0600), and enrolls the public half with
-// POST /api/me/keys.
+// own key pair. The platform has only the public half and signs a JWT or a
+// certificate for it. The agent makes the pair, keeps the private half on disk
+// (0600), and enrolls the public half with POST /api/me/keys.
 //
-// One rule decides everything: IF THE PLATFORM HAS NO KEY FOR ME, MAKE A NEW
-// ONE. Never send again a key the platform dropped. An empty public_key on the
-// platform means the device has not enrolled yet, or an operator revoked the
-// key; either way the old key, if there is one, is not coming back.
+// One rule decides everything: IF THE PLATFORM HAS NO KEY FOR ME, MAKE A NEW ONE.
+// Never send again a key the platform dropped.
 //
 //	platform public_key   the agent
 //	empty                 generates a pair, writes it, then enrolls it
 //	the same as mine      runs
 //	something else        stops: an operator enrolled a different key
 //
-// Write first, then enroll. A crash in between leaves a key nobody enrolled,
-// and the next run finds the platform empty and makes another.
+// Write first, then enroll. A crash in between leaves a key nobody enrolled, and
+// the next run makes another.
 
 // keysPath is the platform's enrollment route. Thing auth, no record id: the
 // target is the caller's own nats_user and nebula_host.

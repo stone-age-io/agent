@@ -1,31 +1,21 @@
 // Package platform gets this agent's NATS credentials from the stone-age.io
 // platform and keeps them current.
 //
-// On the platform an agent is a Thing: it authenticates as itself against the
-// `things` auth collection, and its NATS credential lives on the related
-// `nats_users` record's `creds_file` field. The platform's access rules are
-// built for exactly this shape — an authenticated thing can see only its own
-// record and only its assigned NATS identity — so no server-side route is
-// needed to read a credential.
-//
-// Three operations, in the order a device meets them:
+// An agent is a Thing: it signs in as itself against the `things` collection, and
+// its NATS credential is the `creds_file` of the related `nats_users` record. It
+// can see only its own records.
 //
 //	EnsureCredentials  First boot: log in with the thing's password and write
 //	                   the .creds file.
-//	Sync               Routine upkeep: keep the platform session token alive and
-//	                   pick up a credential the platform re-minted (an operator
-//	                   pressing Regenerate, say).
-//	Rotate             On demand: ask the platform to re-mint this agent's
-//	                   credential, then take the new one.
+//	Sync               Routine upkeep: keep the session token alive and pick up
+//	                   a credential the platform re-minted.
+//	Rotate             On demand: have the platform re-mint the credential, then
+//	                   take the new one.
 //
-// Sync deliberately does NOT ask for the credential every time. A .creds file
-// embeds the nkey seed — a private key — so the routine path refreshes the token
-// without expanding any relation and then probes only the credential's `updated`
-// timestamp via ?fields=updated. Key material crosses the network only when it
-// has actually changed. That split is necessary rather than fussy: `fields` is
-// not applied to PocketBase auth responses (apis/record_helpers.go marshals the
-// record by hand), so any auth call with expand=nats_user returns the whole
-// credential whether the caller wants it or not.
+// A .creds file embeds a private key, so Sync first probes only the credential's
+// `updated` timestamp and reads the key only when that moved. The probe is a
+// separate request because PocketBase does not apply `fields` to auth responses:
+// an auth call with expand=nats_user always returns the whole credential.
 package platform
 
 import (
@@ -88,14 +78,8 @@ type Client struct {
 	lastSync atomic.Int64
 }
 
-// LastSync reports when this client last completed a sync or rotation, or the
-// zero time if it never has.
-//
-// This exists because a credential sync that silently stops working is fatal on
-// a delay: the .creds on disk keeps working until the platform re-mints or
-// revokes it, and only then does the agent discover it has been unable to talk
-// to the platform for weeks. Nothing reported that before — creds_sync appeared
-// in cmd.health as a string in a list of task names and nowhere else.
+// LastSync reports when this client last completed a sync or rotation, or the zero
+// time if it never has. The platform_sync check reads it.
 func (c *Client) LastSync() time.Time {
 	ns := c.lastSync.Load()
 	if ns == 0 {
@@ -352,12 +336,9 @@ func (c *Client) Rotate() (bool, error) {
 	return changed, nil
 }
 
-// authenticate returns a live platform token and this agent's thing record,
-// preferring the stored session token so the thing's password is only needed on
-// first boot — or after the token's TTL lapses without a refresh.
-//
-// Neither call expands anything: the only field the callers need from the record
-// is the `nats_user` relation id, which is a plain field.
+// authenticate returns a live platform token and this agent's thing record. It
+// prefers the stored session token, so the password is only needed on first boot
+// or after the token lapses.
 func (c *Client) authenticate(prevToken string) (string, *thingRecord, error) {
 	if prevToken != "" {
 		token, record, err := c.authRefresh(prevToken)
@@ -423,13 +404,11 @@ func (c *Client) authRefresh(token string) (string, *thingRecord, error) {
 	return c.finishAuth(&resp)
 }
 
-// finishAuth validates an auth or refresh response and enforces that the
-// platform agrees about who this device is.
+// finishAuth validates an auth or refresh response.
 //
-// A code mismatch means the device is running with the wrong config or someone
-// else's thing login, and its telemetry would be attributed to the wrong device.
-// That fails rather than warns, on every authentication rather than only the
-// first, because a re-provisioned thing record can start disagreeing later.
+// A code mismatch means the wrong config or someone else's login, and telemetry
+// would be attributed to the wrong device. It fails, on every authentication,
+// because a thing record can be changed later.
 func (c *Client) finishAuth(resp *authResponse) (string, *thingRecord, error) {
 	if resp.Record.ID == "" {
 		return "", nil, errors.New("response contained no thing record")
@@ -544,10 +523,8 @@ func (c *Client) setAuth(req *http.Request, token string) {
 
 // do performs a request and decodes a JSON response into out.
 //
-// Success bodies are never logged and never folded into an error, because on the
-// credential read one of them is a private key. The body of a non-2xx response
-// is safe — the platform answers with an error document, not a record — and is
-// included because it is what makes a 400 diagnosable.
+// Never log a success body or put one in an error: on the credential read it is a
+// private key. A non-2xx body is an error document, and is included.
 func (c *Client) do(req *http.Request, out any) error {
 	resp, err := c.http.Do(req)
 	if err != nil {

@@ -16,16 +16,9 @@ import (
 // registerAgentChecks adds the questions every agent can answer about itself,
 // leaf or no leaf.
 //
-// These live here rather than in internal/edge because they are not about a
-// leaf. The edge package owns nats_local, hub_uplink and sync — all of which
-// need a leaf on the box to mean anything — and it used to own the endpoint as
-// well, which is how a plain device came to serve /ready with a failing check
-// about a NATS leaf it had never been asked to run.
-//
-// Every check here is answerable first-hand and cheap. None of them dials
-// anything: they read state the agent already maintains, because a readiness
-// probe that makes network calls turns the probe rate into a load generator and
-// a slow dependency into an outage.
+// None of them dials anything. They read state the agent already has, because a
+// probe that makes network calls turns the probe rate into load and a slow
+// dependency into an outage.
 func registerAgentChecks(
 	reg *health.Registry,
 	cfg *config.Config,
@@ -67,13 +60,10 @@ func registerAgentChecks(
 	})
 
 	// A subject the server refused. The server says so once and the connection
-	// carries on, so what the refused subject was for -- a telemetry stream,
-	// a command, the agent's place in service discovery -- simply does not
-	// happen, and until this check the only trace was one log line.
+	// carries on, so without this the only trace is one log line.
 	//
-	// Warn, not fail, for the jetstream check's reason: the agent is still
-	// connected and still answering. It clears on reconnect; nats.go re-sends
-	// every subscription then, so a refusal that still applies comes back.
+	// Warn, not fail: the agent is still connected and answering. It clears on
+	// reconnect, and a refusal that still applies comes back then.
 	reg.Register("nats_permissions", func(ctx context.Context) health.Result {
 		if !natsClient.IsConnected() {
 			return health.Skip("not connected, so nothing can have been refused")
@@ -90,10 +80,7 @@ func registerAgentChecks(
 		return health.OK("no subject refused since connecting")
 	})
 
-	// The scrape failure rate, which used to be a branch inside cmd.health's
-	// status function. It is a check now so that one registry decides what
-	// "degraded" means, instead of the NATS command and the /ready endpoint each
-	// holding their own opinion.
+	// The scrape failure rate.
 	reg.Register("task_metrics", func(ctx context.Context) health.Result {
 		if !cfg.Tasks.SystemMetrics.Enabled {
 			return health.Skip("system metrics are disabled")
@@ -142,13 +129,8 @@ func registerAgentChecks(
 		return health.OK(fmt.Sprintf("%d tunnel(s), config %s", h.Tunnels, h.ConfigRevision))
 	})
 
-	// The platform conversation, when the agent depends on one.
-	//
-	// A credential sync that quietly stops working is fatal on a delay: the
-	// .creds on disk keeps working until the platform re-mints or revokes it,
-	// and only then does the agent discover it has been unable to reach the
-	// platform for weeks. Until now creds_sync appeared in cmd.health as a
-	// string in a list of task names and nowhere else.
+	// A credential sync that stops working is fatal on a delay: the .creds on
+	// disk works until the platform re-mints or revokes it.
 	reg.Register("platform_sync", func(ctx context.Context) health.Result {
 		if platformClient == nil {
 			return health.Skip("this agent does not get its credentials from the platform")

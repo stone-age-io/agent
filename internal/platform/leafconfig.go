@@ -19,15 +19,9 @@ const accountJWTPath = "/api/me/account-jwt"
 
 // LeafConfig is everything a gateway needs to stand up its NATS leaf server.
 //
-// Only one of these values is otherwise unreachable: the operator JWT lives in a
-// superuser-only collection, which is the entire reason the route exists. The
-// rest travels with it because the caller needs it in the same breath — and
-// because a single call before NATS is up is simpler than four.
-//
-// Nothing here is secret beyond Creds. Operator and account JWTs are public
-// trust material, verified by every server in the network; Creds is this Thing's
-// own credential, which it must hold to connect at all. Account seeds and
-// signing keys are never served.
+// Nothing here is secret beyond Creds, which is this Thing's own credential.
+// Operator and account JWTs are public trust material. Account seeds and signing
+// keys are never served.
 type LeafConfig struct {
 	// Code is this Thing's code, and Domain is the same value: the JetStream
 	// domain is the code, computed by the platform and stored nowhere. Both are
@@ -49,12 +43,9 @@ type LeafConfig struct {
 
 	OperatorJWT string `json:"operator_jwt"`
 
-	// The $SYS account's JWT and public key. Not optional and not a $SYS
-	// identity: the operator JWT names a system account, and a leaf running
-	// `resolver: MEMORY` has nowhere to fetch it, so without it preloaded
-	// nats-server refuses to start with "error resolving system account:
-	// account missing" — before JetStream is ever reached. Connecting AS $SYS
-	// needs a $SYS user credential, which is never served.
+	// The $SYS account's JWT and public key: public trust material, not a $SYS
+	// identity. A leaf running `resolver: MEMORY` refuses to start without it
+	// preloaded ("error resolving system account: account missing").
 	SysAccountJWT string `json:"sys_account_jwt"`
 	SysAccountPub string `json:"sys_account_pub"`
 
@@ -67,13 +58,11 @@ type LeafConfig struct {
 
 // LeafConfig fetches this agent's leaf configuration from the platform.
 //
-// It takes the same lock and session discipline as Sync and NebulaSource.Fetch:
-// every writer of the session file does a read-modify-write under c.mu, or one
-// job drops another's token — the agent's only password-free way back in.
+// Like every writer of the session file, it does a read-modify-write under c.mu,
+// or one job drops another's token.
 //
-// It carries this Thing's .creds, so the leaf refresh does not poll it: it polls
-// AccountJWT and calls this only when the account JWT moved (or on a platform
-// that predates that route). `agent -leaf-config` calls it once.
+// It carries this Thing's .creds, so the leaf refresh polls AccountJWT instead and
+// calls this only when the account JWT moved.
 func (c *Client) LeafConfig() (*LeafConfig, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -140,14 +129,9 @@ func (c *Client) fetchLeafConfig(token string) (*LeafConfig, error) {
 // refresh then falls back to reading the full leaf config every run.
 var ErrNoAccountJWTRoute = errors.New("the platform has no " + accountJWTPath + " route (it predates the probe)")
 
-// AccountJWT reads only this Thing's account JWT and its public key -- the
-// revision probe for the leaf refresh.
-//
-// The full leaf config carries this Thing's .creds, nkey seed and all, and the
-// refresh only needs to know whether the account JWT moved. This route serves
-// public trust material and nothing else, so a refresh that finds nothing
-// changed has put no key material on the wire. Same lock and session
-// discipline as LeafConfig.
+// AccountJWT reads only this Thing's account JWT and its public key. It is the
+// revision probe for the leaf refresh, and puts no key material on the wire. Same
+// lock and session discipline as LeafConfig.
 func (c *Client) AccountJWT() (accountPub, accountJWT string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -190,16 +174,11 @@ func (c *Client) AccountJWT() (accountPub, accountJWT string, err error) {
 }
 
 // HubDomain returns the hub's JetStream domain: from the session file if a leaf
-// config has ever been fetched, otherwise by fetching one now.
+// config has ever been fetched, otherwise by fetching one now. An edge box needs
+// it on every start, also when the platform is unreachable.
 //
-// The cache is what matters. Edge sync needs this value on every start, and an
-// edge box is precisely the thing whose platform may be unreachable — so the
-// common path reads a local file and the network is touched once, on the first
-// start after bootstrap.
-//
-// It deliberately does not re-fetch to check for drift. A hub's JetStream domain
-// changing is a deployment-wide event that invalidates every leaf's config, not
-// something to poll for; `agent -leaf-config` is the thing that re-reads it.
+// It does not check for drift. A changed hub domain invalidates every leaf's
+// config, and `agent -leaf-config` re-reads it.
 func (c *Client) HubDomain() (string, error) {
 	c.mu.Lock()
 	cached := c.loadSession().HubDomain
@@ -218,13 +197,9 @@ func (c *Client) HubDomain() (string, error) {
 	return lc.HubDomain, nil
 }
 
-// validate refuses a half-provisioned response by NAME.
-//
-// Every field here becomes a directive in nats-leaf.conf. An empty one produces
-// a file that either fails to load or loads and reaches nowhere, and the symptom
-// arrives much later and somewhere else — a site that never appears. Failing
-// here, saying which field was missing, is the difference between a one-line fix
-// and an afternoon.
+// validate refuses a half-provisioned response by NAME. Every field becomes a
+// directive in nats-leaf.conf, and an empty one fails much later, as a site that
+// never appears.
 func (c *LeafConfig) validate() error {
 	missing := []string(nil)
 	for name, value := range map[string]string{

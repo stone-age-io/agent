@@ -86,13 +86,10 @@ func New(configPath string, version string) (*Agent, error) {
 			return nil, fmt.Errorf("failed to bootstrap credentials: %w", err)
 		}
 
-		// Every boot: pick up a credential the platform re-minted while this
-		// agent was down, and renew the session token. Best-effort on purpose —
-		// the credential on disk is usually still good, an unreachable platform
-		// must not stop a working agent from starting, and the scheduled sync
-		// will retry. This is also the recovery path for a device whose
-		// credential was revoked: it exits when NATS rejects it, the service
-		// manager restarts it, and this call heals it on the way back up.
+		// Every boot: adopt a credential the platform re-minted while this agent
+		// was down, and renew the session token. Best-effort: the credential on
+		// disk is usually still good, and the scheduled sync retries. This is also
+		// how a device with a revoked credential heals after its restart.
 		if changed, err := platformClient.Sync(); err != nil {
 			logger.Warn("Platform credential sync failed at startup", zap.Error(err))
 		} else if changed {
@@ -103,15 +100,10 @@ func New(configPath string, version string) (*Agent, error) {
 		credsSyncer = platformClient
 	}
 
-	// The hub's JetStream domain, which edge sync addresses the hub across the
-	// leaf link with. It is not a config key: it arrives with the leaf config
-	// from the platform, so a fleet is told it once on the Control Plane.
-	//
-	// Cached in the platform session file, so this touches the network at most
-	// once — on the first start after bootstrap. Best-effort like the credential
-	// sync above: an edge box whose platform is unreachable must still start, and
-	// startSync records every declared bucket as down so /ready and /metrics say
-	// why rather than going quiet.
+	// The hub's JetStream domain, which edge sync needs to address the hub. It
+	// comes from the platform with the leaf config and is cached in the session
+	// file, so this uses the network at most once. Best-effort: without it,
+	// startSync reports every declared bucket as down.
 	var hubDomain string
 	if cfg.Sync.Any() && platformClient != nil {
 		domain, err := platformClient.HubDomain()
@@ -177,15 +169,10 @@ func New(configPath string, version string) (*Agent, error) {
 	// leaf is reloaded through it.
 	leafRefresh := leafRefresher(cfg, platformClient, edgeNode, logger)
 
-	// Readiness and metrics. EVERY agent has these, not only a gateway: a box
-	// whose uplink is down is exactly the one you want to ask how it is, and
-	// cmd.health travels over the link that broke.
-	//
-	// The registry is assembled here, from two sources that never overlap. The
-	// agent registers what any agent can answer about itself; the edge adds the
-	// three questions that need a leaf on the box. This is what fixed a plain
-	// device serving /ready with a failing check about a leaf it never had —
-	// see edgeEnabled and observe.go.
+	// Readiness and metrics, on every agent: cmd.health travels over the link
+	// that breaks, and a box whose uplink is down is the one you want to ask.
+	// The agent registers what any agent can answer; the edge adds the checks
+	// that need a leaf on the box.
 	reg := &health.Registry{}
 	registerAgentChecks(reg, cfg, natsClient, executor, nebulaManager, platformClient)
 
@@ -264,16 +251,9 @@ func (a *Agent) Run() error {
 	// Start the scheduler
 	a.scheduler.Start()
 
-	// The edge subsystems, on a box that hosts a NATS leaf or syncs KV buckets.
-	// Started like the Nebula manager and stopped by the same cancel: it owns no
-	// signal handling of its own, because Shutdown's cancel already stops it.
-	// Its readiness checks were registered in New and are already
-	// being probed — they report it as not connected until this comes up, which
-	// is exactly what is true.
-	//
-	// Best-effort, for the same reason the overlay is. A gateway whose local bus
-	// will not come up is a serious problem, and an agent that refused to start
-	// over it would be one you could not ask what went wrong.
+	// The edge, on a box that hosts a leaf or syncs KV buckets. Shutdown's
+	// cancel stops it. Best-effort, like the overlay: an agent that refused to
+	// start over a broken local bus could not be asked what went wrong.
 	if a.edge != nil {
 		go func() {
 			defer close(a.edgeDone)
@@ -289,22 +269,15 @@ func (a *Agent) Run() error {
 
 	// Stop signals are not handled here. The service library listens for them
 	// on every platform -- systemd, rc.d, the Windows SCM, and a terminal's
-	// Ctrl+C -- and calls program.Stop, which calls Shutdown. This used to
-	// listen for SIGTERM as well, which made every stop run Shutdown twice at
-	// the same instant (see Shutdown).
+	// Ctrl+C -- and calls program.Stop, which calls Shutdown.
 	select {
 	// Shutdown has begun, from program.Stop. It owns the stop; nothing to do.
 	case <-a.ctx.Done():
 		return nil
 
-	// nats.go has given up on the connection for good — a revoked credential is
-	// the usual way that happens. There is no path back to the bus from here, and
-	// a restart is what re-runs the startup credential sync that can heal it. See
-	// the ClosedHandler in internal/nats/client.go, and the OnFailure options in
-	// cmd/agent/main.go that make the restart actually happen.
-	//
-	// The error is what tells main to exit non-zero, and the service manager to
-	// restart us.
+	// nats.go has given up for good, usually on a revoked credential. A restart
+	// re-runs the credential sync that can heal it; the error makes main exit
+	// non-zero, which makes the service manager restart us.
 	case <-a.nats.Lost():
 		a.logger.Error("NATS connection lost permanently, exiting for restart")
 		if err := a.Shutdown(); err != nil {
@@ -315,14 +288,10 @@ func (a *Agent) Run() error {
 }
 
 // Shutdown gracefully shuts down the agent. The first call does the work; every
-// other call, concurrent or later, waits for it and returns what it returned.
+// other call, concurrent or later, waits for it and returns the same result.
 //
-// Two callers can arrive together: program.Stop on a service stop, and Run when
-// NATS is lost for good. gocron's Shutdown hands its single result to whichever
-// caller receives it first, so without this the other waited out StopTimeout +
-// 2s and logged "timed out waiting for scheduler to stop" about a scheduler
-// that had stopped cleanly. Until 0.6.2 that happened on every stop, because
-// Run also listened for SIGTERM.
+// program.Stop and Run (when NATS is lost for good) can both call it, and
+// gocron's Shutdown gives its result to only one caller.
 func (a *Agent) Shutdown() error {
 	a.shutdownOnce.Do(func() { a.shutdownErr = a.shutdown() })
 	return a.shutdownErr
@@ -347,11 +316,9 @@ func (a *Agent) shutdown() error {
 		a.logger.Error("Error draining NATS", zap.Error(err))
 	}
 
-	// Wait for the edge to finish stopping. The cancel above is what stops it,
-	// but nothing used to wait: an embedded leaf's Stop -- which flushes
-	// JetStream -- could still be running when the process exited. Bounded,
-	// because Shutdown can run when Run never did (a service stop racing the
-	// start), and then nothing will ever close the channel.
+	// Wait for the edge to finish stopping, because an embedded leaf's Stop
+	// flushes JetStream. Bounded, because Shutdown can run when Run never did (a
+	// service stop racing the start), and then nothing ever closes the channel.
 	if a.edgeDone != nil {
 		select {
 		case <-a.edgeDone:
@@ -444,12 +411,9 @@ func nebulaSource(cfg *config.Config, client *platform.Client) (nebula.Source, e
 	}
 }
 
-// nebulaController and nebulaSyncer convert a possibly-nil *nebula.Manager into
-// a genuinely nil interface.
-//
-// A typed nil pointer assigned to an interface is not nil, and both consumers
-// test for nil to decide whether the feature exists at all — the same trap the
-// credential interfaces above are arranged to avoid.
+// These convert a possibly-nil pointer into a genuinely nil interface. A typed
+// nil pointer in an interface is not nil, and the consumers test for nil to
+// decide whether the feature exists.
 func nebulaController(m *nebula.Manager) natsclient.NebulaController {
 	if m == nil {
 		return nil

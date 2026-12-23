@@ -11,13 +11,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// collector reports what this site's own NATS server knows about itself.
-//
-// The series the config mirror used to publish — mirrored record counts, cycle
-// totals, last-cycle timestamps and error counts — went with the mirror. What
-// is left is the part that was always the point: is the bus up, is the uplink
-// attached, how many devices are actually here, and how full is JetStream on a
-// box with a small disk.
+// collector reports what this site's own NATS server knows about itself: is the
+// bus up, is the uplink attached, how many devices are here, and how full
+// JetStream is.
 type collector struct {
 	state *state
 }
@@ -74,13 +70,9 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 
 	g(descConnected, boolGauge(c.state.connected()))
 
-	// One row per declared bucket, whether or not it came up — a bucket missing
-	// from here reads as "never asked to sync it", which is a different and much
-	// quieter statement than "declared and broken".
-	//
-	// The backlog is reported only for a relay that actually started. A mirror
-	// has no backlog, and a relay that never started has none rather than one of
-	// zero: same "omit, never zero" rule as the server-derived series below.
+	// One row per declared bucket, whether or not it came up: a missing row
+	// reads as "never asked to sync it". The backlog is only for a relay that
+	// started. Omit, never zero.
 	for _, e := range c.state.syncSnapshot() {
 		g(descSyncUp, boolGauge(e.up), e.bucket, e.direction)
 		if e.hasPending {

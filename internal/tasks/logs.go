@@ -28,17 +28,12 @@ func (e *Executor) FetchLogLines(logPath string, lines int, allowedPatterns []st
 	return tailFile(logPath, lines)
 }
 
-// isPathAllowed reports whether a requested path is one of the files an
-// allowed pattern names today: the patterns are expanded with filepath.Glob
-// and the cleaned request must equal one of the results exactly.
+// isPathAllowed reports whether a requested path is one of the files an allowed
+// pattern names today: the cleaned request must equal a filepath.Glob result.
 //
-// THE ALLOWLIST IS THE WHOLE CHECK. Exact equality with a glob match already
-// rules out traversal -- a cleaned absolute path holds no `..`, and it must be
-// a file the operator's pattern names. There used to be a substring denylist
-// in front of this ("sam", "system32", ".exe", "..") and a pattern-prefix
-// check behind it. Neither refused anything the equality allowed; what they
-// did refuse was /var/log/samba/*, any path under a user called Samuel, and
-// every pattern using `?` or `[...]`, because the prefix check only knew `*`.
+// THE ALLOWLIST IS THE WHOLE CHECK. Equality with a glob match already rules out
+// traversal. Do not add a denylist: it would only refuse paths the operator
+// allowed.
 func isPathAllowed(requestedPath string, allowedPatterns []string) bool {
 	cleanPath := filepath.Clean(requestedPath)
 	if !filepath.IsAbs(cleanPath) {

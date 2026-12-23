@@ -26,12 +26,8 @@ type CredsRotator interface {
 	Rotate() (bool, error)
 }
 
-// HealthReporter is the agent's readiness prober, as the health command needs
-// it. Implemented by *observe.Server.
-//
-// Declared here rather than imported for the same reason as CredsRotator: this
-// package should not grow a dependency on how the endpoint is served. What it
-// wants is the latest answer, not the machinery that produced it.
+// HealthReporter is the agent's readiness prober, as the health command needs it.
+// Implemented by *observe.Server.
 type HealthReporter interface {
 	Report() *health.Report
 }
@@ -63,24 +59,17 @@ type CommandHandlers struct {
 // NebulaController is the embedded Nebula overlay, as the command handlers need
 // it. Implemented by *nebula.Manager.
 //
-// There is deliberately no Stop or Start. Stopping the overlay from a command
-// would sever the channel the command arrived on whenever NATS rides the mesh,
-// and nothing could turn it back on; "turn Nebula off" is nebula.enabled: false,
-// which survives a restart and leaves a trace. See docs/nebula-design.md.
+// There is deliberately no Stop: it would sever the channel the command arrived on
+// whenever NATS rides the mesh, and nothing could turn it back on.
 type NebulaController interface {
 	Sync() (bool, error)
 	Restart() error
 	Health() *nebula.Health
 }
 
-// NewCommandHandlers creates a new command handler manager.
-// credsRotator may be nil, in which case the rotate_creds command reports that
-// it is not available on this agent.
-// nebulaCtl may be nil, in which case the nebula command reports that the
-// overlay is not enabled on this agent.
-// leafRefresher may be nil, in which case the leaf_refresh command reports that
-// this agent has no generated leaf config to refresh.
-// reporter supplies the readiness report that cmd.health answers with.
+// NewCommandHandlers creates a new command handler manager. credsRotator,
+// nebulaCtl and leafRefresher may be nil; their commands then answer that they are
+// not available on this agent. reporter supplies the report cmd.health carries.
 func NewCommandHandlers(logger *zap.Logger, cfg *config.Config, executor *tasks.Executor, natsClient *Client, version string, credsRotator CredsRotator, nebulaCtl NebulaController, leafRefresher LeafRefresher, reporter HealthReporter) *CommandHandlers {
 	return &CommandHandlers{
 		logger:        logger,
@@ -114,26 +103,16 @@ const (
 )
 
 // Register makes the command subjects the endpoints of one NATS micro service.
+// The library adds $SRV.PING, $SRV.INFO and $SRV.STATS, which list every agent in
+// the account with its code, location and OS, and per-command counts.
 //
-// The subjects do not change -- the group is {prefix}.{code}.cmd and each
-// endpoint is the old suffix -- and neither do the reply bodies, so nothing that
-// already calls the agent can tell. What it adds comes from the library:
-// $SRV.PING, $SRV.INFO and $SRV.STATS, which list every agent in the account,
-// their code, location and OS, and per-command request and error counts. The
-// console cannot scrape /metrics on a box's loopback, but it can ask those.
+// The queue group is OFF: two agents misconfigured with the same code both act on
+// a command, and $SRV.PING shows both.
 //
-// The queue group is OFF, which keeps the wire behaviour exactly as it was:
-// plain subscriptions. Two agents misconfigured with the same code both act on
-// a command, as before -- but $SRV.PING now shows both, where nothing did.
+// A credential without the $SRV subjects is refused discovery and nothing else.
 //
-// Discovery subscribes to nine $SRV subjects. A credential without them is
-// refused once and carries on: commands still answer, the agent is just absent
-// from discovery, and the nats_permissions check says so.
-//
-// Every command is registered whether or not this agent can carry it out, so
-// that rotate_creds, nebula and leaf_refresh answer with a reason instead of
-// timing out on an agent that is not platform-managed, has no overlay or has
-// no leaf.
+// Every command is registered whether or not this agent can carry it out, so that
+// it answers with a reason instead of timing out.
 func (h *CommandHandlers) Register() error {
 	svc, err := micro.AddService(h.natsClient.conn, micro.Config{
 		Name:               ServiceName,
@@ -174,13 +153,9 @@ func (h *CommandHandlers) Register() error {
 	return nil
 }
 
-// serviceMetadata is what $SRV.PING and $SRV.INFO say about this agent, so a
-// fleet sweep shows each code beside the machine that answered for it.
-//
-// Metadata is fixed when the service registers, so a renamed host shows its
-// new name here only after the agent restarts -- unlike inventory and
-// cmd.health, which read it each time. A hostname the OS would not give is
-// left out rather than sent empty.
+// serviceMetadata is what $SRV.PING and $SRV.INFO say about this agent. It is
+// fixed at registration, so a renamed host shows its new name here only after a
+// restart. An unknown hostname is left out.
 func serviceMetadata(code, location, hostname string) map[string]string {
 	md := map[string]string{
 		"code":     code,
@@ -197,14 +172,10 @@ func serviceMetadata(code, location, hostname string) map[string]string {
 // the one micro validates a service version against.
 var semverPattern = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`)
 
-// serviceVersion is the build version in the form micro accepts.
-//
-// AddService refuses a version that is not semver, and the agent is not always
-// built with one: a plain `go build` and `make build` both stamp "dev". Without
-// this, every unreleased build would fail to start. A leading "v" is dropped,
-// since a tag written as v0.3.2 is semver once it goes; anything still not
-// semver after that reports as 0.0.0-dev. cmd.health carries the stamp exactly
-// as it was built.
+// serviceVersion is the build version in the form micro accepts. AddService
+// refuses a version that is not semver, and an unreleased build is stamped "dev".
+// A leading "v" is dropped, and anything else that is not semver becomes
+// 0.0.0-dev. cmd.health carries the stamp as built.
 func serviceVersion(v string) string {
 	v = strings.TrimPrefix(v, "v")
 	if semverPattern.MatchString(v) {
@@ -313,21 +284,12 @@ type healthResponse struct {
 	// without it emits exactly the response it did before the feature existed.
 	Nebula *nebula.Health `json:"nebula,omitempty"`
 
-	// Checks is the readiness report — the same one /ready serves, from the same
-	// registry, probed on the same schedule.
+	// Checks is the readiness report: the same one /ready serves.
 	//
-	// THIS IS WHY THERE IS NO `edge` BLOCK HERE. Everything a gateway knows
-	// first-hand (is the local leaf up, is the hub uplink attached, is each
-	// declared bucket syncing and why not) is a registered check, so it arrives
-	// in this field without a second struct to define, fill and keep in step
-	// with the edge's own state. The same goes for the platform conversation and
-	// the overlay: one registry decides what is wrong, and both channels report
-	// it. Adding a fact to cmd.health means registering a check, which also puts
-	// it on /ready and in agent_check_state — rather than writing it into three
-	// places and watching them drift.
+	// To add a fact to cmd.health, register a check. That also puts it on /ready
+	// and in agent_check_state. This is why there is no `edge` block here.
 	//
-	// It can be up to one probe interval stale; Checked carries the timestamp so
-	// a reader can see that rather than having to know the interval.
+	// It can be up to one probe interval old; Checked carries the timestamp.
 	Checks *health.Report `json:"checks,omitempty"`
 }
 
@@ -335,9 +297,7 @@ type NATSHealth struct {
 	Connected bool `json:"connected"`
 
 	// JetStream reports whether the last check against the connected server found
-	// JetStream usable. It used to be enforced once at startup, where a failure
-	// aborted the process; now that an unreachable bus no longer stops the agent
-	// from starting, this is where the answer surfaces. False while disconnected.
+	// JetStream usable. False while disconnected.
 	JetStream bool `json:"jetstream"`
 
 	ServerURL  string `json:"server_url,omitempty"`
@@ -352,16 +312,11 @@ type NATSHealth struct {
 // ConfigInfo is the part of the configuration worth answering questions about
 // remotely.
 //
-// The three allowlists are here because they are the three gates, and a
-// rejected command is otherwise undiagnosable without shell access to the box:
-// cmd.exec, cmd.service and cmd.logs each refuse anything not named in one of
-// them, and "not allowed" is the same answer whether the entry is missing or
-// merely spelled differently. They are configuration, not secrets — they are
-// the list of things an authenticated caller was already permitted to do.
+// The three allowlists are here because a "not allowed" reply cannot otherwise be
+// diagnosed without shell access. They are not secrets.
 //
-// This is deliberately NOT a general config dump. A whole-config command would
-// mean owning a redaction policy for every field added afterwards, where the
-// cost of forgetting once is a leaked credential.
+// This is deliberately NOT a general config dump: that needs a redaction policy
+// for every field added later, and one miss leaks a credential.
 type ConfigInfo struct {
 	Code          string   `json:"code"`
 	Location      string   `json:"location"`
@@ -425,11 +380,8 @@ func (h *CommandHandlers) handlePing(msg micro.Request) {
 }
 
 // handleRotateCreds asks the platform to re-mint this agent's NATS credential,
-// writes it, and reconnects so it takes effect.
-//
-// The reply is sent and flushed BEFORE the reconnect: ForceReconnect drops the
-// connection this reply is travelling on, so reversing the order would cost the
-// caller their answer.
+// writes it, and reconnects. The reply is sent and flushed BEFORE the reconnect,
+// which drops the connection the reply travels on.
 func (h *CommandHandlers) handleRotateCreds(msg micro.Request) {
 	h.logger.Info("Received credential rotation command")
 
@@ -478,18 +430,10 @@ func (h *CommandHandlers) handleRotateCreds(msg micro.Request) {
 
 // handleNebula runs an action against the embedded overlay.
 //
-// THIS IS THE ONE HANDLER THAT ANSWERS BEFORE IT ACTS, and it has to be. When an
-// agent's NATS endpoint lives on the overlay, both actions below interrupt the
-// tunnel the request arrived through — so a reply sent afterwards would never
-// land, and the caller would see a timeout on an operation that actually
-// succeeded. The obvious reaction to that timeout is to send it again.
-//
-// So "accepted" means the request was valid and the work has started. The outcome
-// is reported through cmd.health, which is the other half of why mesh state lives
-// there: it is the completion channel, not just a dashboard.
-//
-// There is no status action — cmd.health already carries the same block, and a
-// second way to ask one question is a second thing to keep in step.
+// THIS IS THE ONE HANDLER THAT ANSWERS BEFORE IT ACTS. When NATS rides the
+// overlay, both actions interrupt the tunnel the request arrived through, and a
+// later reply would never land. So "accepted" means the work has started, and
+// cmd.health reports the outcome.
 func (h *CommandHandlers) handleNebula(msg micro.Request) {
 	var req nebulaRequest
 	if err := json.Unmarshal(msg.Data(), &req); err != nil {
@@ -567,15 +511,11 @@ func (h *CommandHandlers) runNebulaAction(action string) {
 	}
 }
 
-// handleLeafRefresh runs one leaf preload refresh now, rather than waiting up to
-// platform.leaf_refresh_interval -- the thing to send after revoking a device
-// that must stop connecting at a site immediately.
+// handleLeafRefresh runs one leaf preload refresh now: the thing to send after
+// revoking a device that must stop connecting at a site immediately.
 //
-// It is cmd.nebula's `sync` in purpose but NOT in shape: it acts first and
-// answers with the outcome, like rotate_creds. cmd.nebula answers early because
-// its actions can cut the tunnel the request arrived through. A leaf reload
-// does not drop connections, only the ones whose credential the new JWT
-// revokes, so the reply can wait for the result and carry it.
+// It acts first and then answers with the outcome. Unlike cmd.nebula it can: a
+// leaf reload drops only the connections the new JWT revokes.
 func (h *CommandHandlers) handleLeafRefresh(msg micro.Request) {
 	h.logger.Info("Received leaf refresh command")
 
@@ -625,13 +565,11 @@ func (h *CommandHandlers) reply(req micro.Request, v any) {
 	h.send(req, req.Respond(body))
 }
 
-// fail sends v as an error reply: the JSON body a caller has always received,
-// plus the Nats-Service-Error and Nats-Service-Error-Code headers.
+// fail sends v as an error reply: the JSON body plus the Nats-Service-Error
+// headers.
 //
-// EVERY REPLY WHOSE STATUS IS "error" GOES THROUGH HERE, and that is the rule
-// to check in review. micro counts an error in $SRV.STATS only when the reply is
-// sent with req.Error, so an error body sent through reply() would be a failure
-// the service's own stats call a success.
+// EVERY REPLY WHOSE STATUS IS "error" GOES THROUGH HERE. micro counts an error in
+// $SRV.STATS only when the reply is sent with req.Error.
 func (h *CommandHandlers) fail(req micro.Request, code, description string, v any) {
 	body, err := json.Marshal(v)
 	if err != nil {
@@ -814,17 +752,11 @@ func (h *CommandHandlers) handleCustomExec(msg micro.Request) {
 	h.reply(msg, response)
 }
 
-// execResponse is the cmd.exec reply for every outcome, as the executor
-// reported it.
+// execResponse is the cmd.exec reply for every outcome.
 //
-// A command that ran and exited non-zero is still "error" -- anything checking
-// status keeps working -- but it carries its output and exit code as well.
-// That reply used to say only "command exited with code 1", so a failing
-// script's stderr, the one thing the operator needed, never left the box.
-//
-// exitCode is -1 when the command never ran; see customExecResponse.ExitCode.
-// Output is included whenever the command ran or left partial output behind
-// (a timeout), so an empty success still answers "output": "".
+// A command that ran and exited non-zero is "error", and still carries its output
+// and exit code. exitCode is -1 when the command never ran. Output is included
+// whenever the command ran or left partial output behind (a timeout).
 func execResponse(command, output string, exitCode int, err error) customExecResponse {
 	resp := customExecResponse{
 		Status:  "success",
@@ -991,29 +923,15 @@ func (h *CommandHandlers) getOSInfo() *tasks.OSInfo {
 }
 
 // determineHealthStatus maps the readiness report onto the three words this
-// command has always answered with.
+// command answers with. It is a pure function of the report, so cmd.health and
+// /ready cannot disagree:
 //
-// It is a pure function of the report, and that is the point. It used to be a
-// ladder of inline conditions — NATS connected, JetStream usable, reconnect
-// count, metrics failure rate, overlay carrying traffic — every one of which
-// was also, or should have been, a readiness check. Two lists of what "wrong"
-// means drift: the edge's checks were never in this one at all, so a gateway
-// with every synced bucket down answered "healthy" over NATS while its own
-// /ready endpoint said otherwise.
-//
-// The mapping is the report's own severity order, which is why warn and fail
-// are worth distinguishing in the first place:
-//
-//	fail  -> unhealthy   something is broken and the agent is not doing its job
+//	fail  -> unhealthy   the agent is not doing its job
 //	warn  -> degraded    it works, and someone should look at it
 //	ok    -> healthy
 //
-// A nil report means the prober has not produced one yet, which agent.New's
-// ordering makes very nearly impossible — it starts the prober, synchronously,
-// before the command subscriptions exist. If it happens anyway, "degraded" is
-// the honest answer: a diagnostic that has not run is not a clean bill of
-// health. Same rule as metrics.Set.Observe, where a nil report reads as not
-// ready.
+// A nil report, before the first probe, is "degraded": a diagnostic that has not
+// run is not a clean bill of health.
 func determineHealthStatus(rep *health.Report) string {
 	if rep == nil {
 		return "degraded"

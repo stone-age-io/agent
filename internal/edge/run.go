@@ -18,14 +18,8 @@ import (
 // Edge is this gateway's leaf-node duties: the embedded server if it hosts one,
 // the connection to the local leaf, and the declared KV sync.
 //
-// It is built before it is run, because what it knows has to be registered with
-// the agent's readiness registry and metrics before either starts serving. The
-// agent owns those endpoints — an agent with no leaf still answers /ready, and
-// it did not always: `observability.addr` defaults to a real address, so every
-// agent in the fleet used to satisfy edgeEnabled() and start this subsystem,
-// dial a second NATS connection, and register leaf checks about a leaf it did
-// not have. A plain device then reported nats_local FAIL for ever while its
-// actual connection was fine.
+// It is built before it is run, because its checks and gauges have to be
+// registered with the agent's readiness registry before that starts serving.
 type Edge struct {
 	cfg *Config
 	st  *state
@@ -54,16 +48,9 @@ func (e *Edge) Collector() prometheus.Collector {
 
 // Run brings up the edge and blocks until ctx is done.
 //
-// It is started as a goroutine from agent.Run, like the Nebula manager, and
-// stopped by the same cancel. It owns no signal handling and no ticker of its
-// own: the agent already has both.
-//
-// The edge opens its OWN connection to the local leaf rather than reusing the
-// agent's NATS client. They are genuinely different connections with different
-// requirements — the agent's may point at the hub and retries on failed connect
-// so it can come up before the overlay does, while this one is always local and
-// reconnects forever. Sharing one would entangle the credential-rotation
-// reconnect path with the twin watchers for no gain.
+// The edge opens its OWN connection to the local leaf. The agent's connection may
+// point at the hub, and sharing one would tie the credential-rotation reconnect
+// to the twin watchers.
 func (e *Edge) Run(ctx context.Context) error {
 	if e.cfg.EmbeddedConfig != "" {
 		srv, err := startEmbeddedNATS(e.cfg)
@@ -94,13 +81,10 @@ func (e *Edge) Run(ctx context.Context) error {
 	return nil
 }
 
-// ReloadEmbedded has the leaf this process hosts re-read its config file. It is
-// the leaf refresh's reload when nats.server_config is the generated conf.
+// ReloadEmbedded has the leaf this process hosts re-read its config file.
 //
-// It errors rather than waits when no server is up -- before Run has started
-// one, or after it failed to -- because a server that has not started yet will
-// read the rewritten file when it does, and one that failed to start has
-// nothing to reload.
+// It errors when no server is up. One that has not started yet will read the
+// rewritten file when it does.
 func (e *Edge) ReloadEmbedded() error {
 	e.mu.Lock()
 	srv := e.srv
@@ -119,25 +103,13 @@ func (e *Edge) setServer(srv *natsd.Server) {
 
 // localConnectOptions dials the leaf on this box.
 //
-// MaxReconnects(-1) is load-bearing and was a bug fix: the nats.go default gives
-// up after about two minutes, after which this process is a zombie holding a
-// dead connection and reporting nothing. An edge box outlives its own bus
-// restarting, so it retries forever.
+// Both retry options are load-bearing. MaxReconnects(-1): the default gives up
+// after about two minutes and leaves a dead connection. RetryOnFailedConnect: a
+// separately supervised leaf often starts after the agent, and without this Run
+// would return and the edge would never start.
 //
-// RetryOnFailedConnect(true) is the same fix for the FIRST connection, and was
-// also a bug. Without it, a leaf that is not listening yet fails nats.Connect,
-// Run returns, and the agent logs it once and never runs the edge again: no
-// sync, `nats_local` down, until someone restarts the agent. That is the normal
-// start order for a separately supervised leaf, which reads the conf the agent
-// writes. With it, Connect returns a connection that keeps dialling, and
-// startSync's wiring retry takes care of buckets it could not reach meanwhile.
-// TestLocalConnectionWaitsForALeafThatIsNotUpYet pins it.
-//
-// The credential is a .creds file because a leaf node's own identity always is:
-// `agent -leaf-config` writes one, and a gateway authenticates to its local leaf
-// with it. There is no token or userpass branch here for that reason — and this
-// used to be reached by agents that had neither, which is half of why a plain
-// device must not run the edge at all.
+// There is only .creds auth, because `agent -leaf-config` writes one and a
+// gateway signs in to its local leaf with it.
 func localConnectOptions(cfg *Config) []nats.Option {
 	opts := []nats.Option{
 		nats.UserCredentials(cfg.CredsFile),
@@ -165,20 +137,12 @@ func localConnectOptions(cfg *Config) []nats.Option {
 	return opts
 }
 
-// startEmbeddedNATS runs this site's leaf node inside the agent process, loading
-// the same nats-leaf.conf the one-shot bootstrap writes.
+// startEmbeddedNATS runs this site's leaf node inside the agent process, from the
+// same nats-leaf.conf a separate nats-server would read.
 //
-// It reuses internal/natsd, the same wrapper the Control Plane's `serve --nats`
-// uses, and inherits its two useful properties: it is an ordinary nats-server
-// reading an ordinary config file, so splitting the two apart again is a config
-// key rather than a migration; and it refuses to return a server that started
-// but reported a fatal — a leaf whose JetStream silently failed to open is worse
-// than one that did not start.
-//
-// It is not the default. Where an init system is already managing services, a
-// separately supervised nats-server is still the better shape: the bus then
-// survives an agent restart, which is exactly what you want when upgrading the
-// agent on a live site.
+// It is not the default. A separately supervised nats-server is the better shape
+// where an init system manages services, because the bus then survives an agent
+// restart or upgrade.
 func startEmbeddedNATS(cfg *Config) (*natsd.Server, error) {
 	if _, err := os.Stat(cfg.EmbeddedConfig); err != nil {
 		if os.IsNotExist(err) {

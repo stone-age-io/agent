@@ -6,18 +6,11 @@ import (
 	"github.com/stone-age-io/agent/internal/utils"
 )
 
-// Hostname is the name the operating system gives this machine: the short
-// name `hostname` prints, never a resolved FQDN, which would mean a resolver
-// call and a different answer per platform. Empty when it cannot be read, and
-// every payload that carries it omits the field then rather than sending "".
+// Hostname is the short name the operating system gives this machine, never a
+// resolved FQDN. Empty when it cannot be read, and payloads then omit the field.
 //
-// It sits beside code, not instead of it. code is the identity the operator
-// assigned and the one every subject is built from; the hostname is what the
-// box calls itself, and carrying both is what lets someone notice when they
-// disagree -- a cloned image, a config copied to the wrong machine.
-//
-// Read at each collection, not cached at startup, so inventory and cmd.health
-// follow a rename without a restart.
+// It sits beside code, the identity the operator assigned, so a cloned image or a
+// config on the wrong machine shows. Read each time, so it follows a rename.
 func Hostname() string {
 	name, err := os.Hostname()
 	if err != nil {

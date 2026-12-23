@@ -20,30 +20,21 @@ import (
 // LeafRefresher keeps the account JWT preloaded into a generated nats-leaf.conf
 // in step with the one the platform serves.
 //
-// WHY THIS EXISTS. A leaf runs `resolver: MEMORY`: the only account JWT it will
-// ever know is the one in resolver_preload, written once by `agent -leaf-config`.
-// NATS user revocations live inside that JWT -- pb-nats re-signs the account
-// with the revocation list -- so without this a device revoked at the hub kept
-// authenticating at its site's leaf until somebody re-ran the bootstrap by hand.
-// The platform serves the current JWT; this re-reads it, rewrites the file when
-// it moved, and has the leaf reload it.
+// WHY THIS EXISTS. A leaf runs `resolver: MEMORY`, so it knows only the account
+// JWT in its config file, and NATS user revocations live inside that JWT. Without
+// this, a device revoked at the hub could still connect at its site's leaf.
 //
-// It is NOT the credential sync. The leaf config carries this thing's .creds
-// too, and this ignores them: keeping the credential current is the creds sync's
-// job, and two writers for one secret would race each other.
+// It is NOT the credential sync. The leaf config also carries this thing's
+// .creds, and this ignores them.
 //
-// TWO READS, BECAUSE THE FULL ONE CARRIES A SECRET. Each run first asks the
-// probe route (/api/me/account-jwt) for the account JWT alone -- public trust
-// material, nothing else. Only when that differs from the JWT the last full pass
-// applied, or nothing has been applied since start, does it read the full leaf
-// config, with its .creds, and do the real work. A platform that predates the
-// probe answers 404, and then every run reads the full config, as it did before
-// the probe existed.
+// TWO READS, BECAUSE THE FULL ONE CARRIES A SECRET. Each run first asks the probe
+// route for the account JWT alone, which is public. It reads the full leaf config
+// only when that differs from the last JWT applied, which includes the first run
+// after start. A platform without the probe route answers 404, and then every run
+// reads the full config.
 //
-// The real work decides change by comparing the file the builder would write
-// with the file on disk, byte for byte: the bytes are the thing that actually
-// has to be right. The first pass after start always gets that far, which is
-// what lets an upgraded agent rewrite a conf an older one generated.
+// A full pass compares the file it would write with the file on disk, byte for
+// byte, so an upgraded agent also rewrites a conf an older one generated.
 type LeafRefresher struct {
 	confPath  string
 	outputDir string
@@ -91,12 +82,9 @@ func LeafPidPath(credsFile string) string {
 	return filepath.Join(filepath.Dir(credsFile), LeafPidName)
 }
 
-// NewLeafRefresher builds a refresher for the conf beside credsFile.
-//
-// source is the platform client. reload makes the running leaf re-read its
-// config: Edge.ReloadEmbedded when this process hosts it, SignalLeafReload when
-// something else supervises it. It is a parameter so a test can count the calls
-// without a server; that is the whole seam.
+// NewLeafRefresher builds a refresher for the conf beside credsFile. reload makes
+// the running leaf re-read its config: Edge.ReloadEmbedded when this process
+// hosts it, SignalLeafReload when something else supervises it.
 func NewLeafRefresher(credsFile, mqttListen string, source LeafSource, reload func() error, logger *zap.Logger) *LeafRefresher {
 	return &LeafRefresher{
 		confPath:   LeafConfPath(credsFile),
@@ -112,14 +100,11 @@ func NewLeafRefresher(credsFile, mqttListen string, source LeafSource, reload fu
 // ConfPath is the file this refresher watches.
 func (r *LeafRefresher) ConfPath() string { return r.confPath }
 
-// Refresh runs one pass: probe, and -- when the account JWT moved -- fetch,
-// build, compare, and only when the bytes differ write the conf and reload the
-// leaf.
+// Refresh runs one pass: probe, and only when the account JWT moved, fetch, build
+// and compare; only when the bytes differ, write the conf and reload the leaf.
 //
-// changed reports that the file was rewritten, reloaded that the leaf was told
-// to re-read it. A non-nil error with changed true means the file on disk is
-// current and the running leaf is not: the revocation is NOT in effect yet, and
-// the leaf_preload check will say so until it is.
+// An error with changed true means the file on disk is current and the running
+// leaf is not: the revocation is NOT in effect yet.
 func (r *LeafRefresher) Refresh() (changed, reloaded bool, err error) {
 	r.run.Lock()
 	defer r.run.Unlock()
@@ -192,18 +177,12 @@ func (r *LeafRefresher) record(accountPub, accountJWT string) {
 	r.accountPub, r.fetchedJWT = accountPub, accountJWT
 }
 
-// checkTrustRoot refuses a change that a reload cannot apply.
+// checkTrustRoot refuses a change that a reload cannot apply: nats-server will
+// not reload a changed operator, and the operator names the system account. The
+// file is left alone, and the error says to re-run `agent -leaf-config` and
+// restart the leaf.
 //
-// nats-server refuses to reload a changed operator ("config reload not
-// supported for TrustedOperators"), and the system account is named by the
-// operator. Either one moving is a deployment-wide event -- a new operator, a
-// re-keyed $SYS -- not a revocation, and there is nothing clever to do about it
-// from here: the leaf needs a restart on a config that `agent -leaf-config`
-// writes in full. So the file is left alone and the error says exactly that,
-// on every pass until someone does it.
-//
-// An old file that does not parse has nothing to compare, and the new one
-// replaces it.
+// An old file that does not parse has nothing to compare, and is replaced.
 func checkTrustRoot(old string, lc *platform.LeafConfig) error {
 	m, err := natsconf.Parse(old)
 	if err != nil {
@@ -238,25 +217,21 @@ type accountzResponse struct {
 // RegisterLeafPreloadCheck adds leaf_preload: is the local leaf enforcing the
 // account JWT the platform serves?
 //
-// It is registered on every agent and skips when r is nil -- there is no
-// generated nats-leaf.conf beside the creds file, or the agent is not
-// platform-managed. It is not one of Edge's checks because a separately
-// supervised leaf with no KV sync declared has no Edge at all, and that is
-// exactly the shape that most needs this one.
+// It is not one of Edge's checks, because a separately supervised leaf with no
+// KV sync has no Edge, and that is the shape that most needs it. It skips when r
+// is nil.
 func RegisterLeafPreloadCheck(reg *health.Registry, r *LeafRefresher) {
 	reg.Register("leaf_preload", func(ctx context.Context) health.Result {
 		return checkLeafPreload(ctx, monitorURL, r)
 	})
 }
 
-// checkLeafPreload compares the JWT the leaf reports through its loopback
-// monitoring port with the one last fetched from the platform. The same local,
-// credential-free read hub_uplink makes, and like it a skip -- not a failure --
-// when the port cannot be reached.
+// checkLeafPreload compares the JWT the leaf reports on its loopback monitoring
+// port with the one last fetched from the platform. It skips when the port cannot
+// be reached.
 //
-// Warn, never fail. A stale preload means a revoked device can still connect at
-// this site, which someone must act on; but the site is serving its devices,
-// and 503 would pull a working site out of whatever is watching it.
+// Warn, never fail: a revoked device can still connect here, but the site is
+// serving its devices.
 func checkLeafPreload(ctx context.Context, base string, r *LeafRefresher) health.Result {
 	if r == nil {
 		return health.Skip("no generated nats-leaf.conf beside the creds file, so there is no preload to keep current")

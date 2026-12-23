@@ -9,10 +9,8 @@ import (
 
 // Fetched is one answer from a Source.
 //
-// Changed is false when the source can tell that nothing has moved since
-// knownRevision, in which case YAML is empty and must not be applied. That
-// distinction is the point of the interface: a Nebula config embeds the host's
-// private key, so a source that can answer "unchanged" without sending the body
+// Changed is false when nothing has moved since knownRevision; YAML is then empty
+// and must not be applied. A Nebula config embeds the host's private key, so this
 // keeps key material off the network on the routine path.
 type Fetched struct {
 	YAML     string
@@ -34,14 +32,8 @@ type Source interface {
 	Name() string
 }
 
-// FileSource reads a Nebula config from a path on disk.
-//
-// Its revision is the SHA-256 of the file's contents, so a sync applies the file
-// only when it has been edited. Reporting every read as changed re-applied an
-// unchanged file every sync_interval: a reload, a wait for a lighthouse
-// handshake and a rewritten cache, for nothing. It exists so the feature works
-// without the platform, and so a device can join the mesh before it has a thing
-// record.
+// FileSource reads a Nebula config from a path on disk. Its revision is the
+// SHA-256 of the contents, so a sync applies the file only when it was edited.
 type FileSource struct {
 	Path string
 }

@@ -8,16 +8,9 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-// zapHandler routes Nebula's log/slog output into the agent's zap logger.
-//
-// Since v1.11 Nebula logs through log/slog, and nebula.Main requires a *slog.Logger.
-// Handing it a handler of its own would put Nebula's output somewhere other than
-// the agent's log file, outside the rotation configured in internal/agent — so
-// everything Nebula says arrives as an ordinary agent log line instead, tagged
-// with the "nebula" component.
-//
-// This exists rather than a dependency on go.uber.org/zap/exp/zapslog because it
-// is forty lines and that is a separate, experimental module.
+// zapHandler routes Nebula's log/slog output into the agent's zap logger, tagged
+// with the "nebula" component. It is forty lines, and the alternative,
+// go.uber.org/zap/exp/zapslog, is a separate, experimental module.
 type zapHandler struct {
 	logger *zap.Logger
 	attrs  []zapcore.Field
