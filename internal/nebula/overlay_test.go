@@ -1,3 +1,10 @@
+//go:build !race
+
+// Not in race builds: Nebula 1.12's disabled TUN sets its channel to nil in
+// Close while a reader may be in Read (overlay/tun_disabled.go), so every stop
+// here is a race report about Nebula's code. CI and `make test` run this
+// package a second time without -race.
+
 package nebula
 
 import (

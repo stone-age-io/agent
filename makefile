@@ -51,6 +51,7 @@ build-all:
 test:
 	@echo "Running tests..."
 	go test -v -race -coverprofile=coverage.out ./...
+	go test ./internal/nebula
 	@echo "Coverage report: coverage.out"
 
 # Run tests with coverage report

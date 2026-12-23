@@ -43,6 +43,11 @@ jobs:
       - name: Test
         run: go test -race ./...
 
+      # The tests that run real Nebula hosts are left out of race builds; see
+      # the top of overlay_test.go.
+      - name: Test the overlay with real Nebula
+        run: go test ./internal/nebula
+
       # release.yml runs only on a tag, so without this a broken
       # .goreleaser.yaml is found on release day. Same pin as release.yml.
       - name: Check release config
