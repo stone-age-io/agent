@@ -10,6 +10,32 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The overlay stays up when no lighthouse answers.** The agent stopped Nebula
+  if the last config it had could not reach a lighthouse within
+  `nebula.verify_timeout`. A site that booted before its uplink was left without
+  the overlay until a later sync reached the platform, and never got it back if
+  the platform was reached over the mesh. A config change during a lighthouse
+  outage did the same. Now only a config with a different one to fall back to is
+  verified, and Nebula is left to join by itself.
+- **A sync or `cmd.nebula` `restart` starts an overlay that is not running**, on
+  the cached config if the source is unreachable. The restart answered "nebula
+  is not running", which is when the `nebula` check says to send it.
+- **Edge, readiness and embedded nats-server messages reach `agent.log`.** They
+  went only to stderr, so on Windows a bucket that was not syncing left no trace
+  in the log. They are now JSON lines like the rest, written at `info`, or at
+  `logging.level` when that is higher, so none are dropped.
+- **`task_metrics` warns when every metrics collection fails.** It counted only
+  successes, so an agent that had never collected anything reported "skipped".
+  It now warns when more than half of all attempts failed; before, one failure
+  in three was enough.
+
+### Changed
+
+- `cmd.nebula` `restart` no longer waits for a lighthouse. `lighthouse_up` in
+  `cmd.health` says whether it reached one.
+
 ## [0.12.1] - 2026-12-19
 
 Inventory, `cmd.health` and `$SRV` discovery now say which machine answered,

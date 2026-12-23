@@ -98,18 +98,7 @@ func registerAgentChecks(
 		if !cfg.Tasks.SystemMetrics.Enabled {
 			return health.Skip("system metrics are disabled")
 		}
-		m := executor.GetTaskMetrics()
-		if m.MetricsCount == 0 {
-			return health.Skip("no metrics collected yet")
-		}
-		rate := float64(m.MetricsFailures) / float64(m.MetricsCount)
-		if rate > 0.5 {
-			return health.Warn(
-				fmt.Sprintf("%d of %d metrics collections failed", m.MetricsFailures, m.MetricsCount),
-				"The agent log has each collection error.",
-			)
-		}
-		return health.OK(fmt.Sprintf("%d collected, %d failed", m.MetricsCount, m.MetricsFailures))
+		return checkTaskMetrics(executor.GetTaskMetrics())
 	})
 
 	// The overlay, when there is one. Warn rather than fail for the reason the
@@ -186,4 +175,20 @@ func registerAgentChecks(
 		}
 		return health.OK(fmt.Sprintf("last sync %s ago", age.Round(time.Second)))
 	})
+}
+
+// checkTaskMetrics warns when more than half of the metrics collections failed.
+// MetricsCount holds only the successes, so the attempts are the two together.
+func checkTaskMetrics(m *tasks.TaskHealthMetrics) health.Result {
+	attempts := m.MetricsCount + m.MetricsFailures
+	if attempts == 0 {
+		return health.Skip("no metrics collected yet")
+	}
+	if m.MetricsFailures*2 > attempts {
+		return health.Warn(
+			fmt.Sprintf("%d of %d metrics collections failed", m.MetricsFailures, attempts),
+			"The agent log has each collection error.",
+		)
+	}
+	return health.OK(fmt.Sprintf("%d collected, %d failed", m.MetricsCount, m.MetricsFailures))
 }

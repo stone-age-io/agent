@@ -60,6 +60,9 @@ func New(configPath string, version string) (*Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize logger: %w", err)
 	}
+	if _, err := redirectStdLog(logger); err != nil {
+		return nil, fmt.Errorf("failed to redirect the standard logger: %w", err)
+	}
 
 	logger.Info("Starting agent",
 		zap.String("version", version),
@@ -407,6 +410,19 @@ func initLogger(cfg config.LoggingConfig) (*zap.Logger, error) {
 	logger := zap.New(core, zap.AddCaller(), zap.AddStacktrace(zapcore.ErrorLevel))
 
 	return logger, nil
+}
+
+// redirectStdLog sends the standard library's log package to the agent's
+// logger, and returns a function that undoes it.
+//
+// The edge, health, observe and natsd packages use log.Printf. That goes to
+// stderr, which is not agent.log, and which a Windows service does not have.
+//
+// These lines carry no level, so they are written at info, or at the
+// configured level when that is higher: a warning about a bucket that is not
+// syncing must not vanish because logging.level is "warn".
+func redirectStdLog(logger *zap.Logger) (func(), error) {
+	return zap.RedirectStdLogAt(logger, max(zapcore.InfoLevel, logger.Level()))
 }
 
 // nebulaSource picks where the Nebula config comes from.
