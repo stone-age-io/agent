@@ -788,15 +788,8 @@ does not raise one alert per sample; see the rule-router documentation.
 
 ---
 
-## Future Enhancements
+## Not Planned
 
-**Planned Features:**
-1. **Interactive Sessions**: PowerShell/Bash REPL over NATS
-2. **File Transfer**: Upload/download files securely
-3. **Plugin System**: WebAssembly or Lua for safe extensibility
-4. **Mobile Apps**: NATS clients for iOS/Android
-
-**Not Planned:**
 - Built-in metric analysis (use external tools)
 - A local store of telemetry: what the agent keeps on disk is its own state
   (credentials, the platform session, the last Nebula config that worked) and,
