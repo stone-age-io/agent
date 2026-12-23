@@ -10,6 +10,11 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-22
+
+A site that boots before its uplink keeps its Nebula overlay, and more of the
+agent's own messages reach `agent.log`. No configuration changes.
+
 ### Fixed
 
 - **The overlay stays up when no lighthouse answers.** The agent stopped Nebula
@@ -957,7 +962,8 @@ Summarising the state at first tag rather than the path to it:
 - Releases are cut by goreleaser from a pushed `v*` tag. The makefile remains for
   local and development builds.
 
-[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.12.2...HEAD
+[0.12.2]: https://github.com/stone-age-io/agent/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/stone-age-io/agent/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/stone-age-io/agent/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/stone-age-io/agent/compare/v0.11.0...v0.11.1
