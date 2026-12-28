@@ -85,8 +85,8 @@ exist on this path at all.
 
 **The JetStream domain is the thing's code, computed rather than stored.** The
 platform derives it; `buildLeafConf` writes it into both `server_name` and
-`jetstream { domain }`. The console matches a leaf's reported `server_name` back
-to a Thing's code to show a site attached, so those two must not diverge. There
+`jetstream { domain }`. The hub reports each leaf by its `server_name`, which is
+how you match a leaf to a Thing, so those two must not diverge. There
 is no `edge-` prefix and no org segment in it: JetStream is already scoped to the
 account, so the account is the namespace.
 
@@ -601,9 +601,9 @@ a clean bill of health.
    is no need to re-run step 3 unless the operator changes.
 6. Point any site-local rule engine at the same creds file.
 
-The console shows the site as attached on the Thing's own page, in its NATS card.
-That reading comes from asking the hub (`$SYS.REQ.ACCOUNT.PING.CONNZ`), not from
-anything this agent publishes — see §7.
+To see whether the site is attached, ask the hub: a request to
+`$SYS.REQ.ACCOUNT.PING.CONNZ`, which a dashboard widget can send, lists each leaf
+by its `server_name`, the Thing's code. Nothing this agent publishes says it. See §7.
 
 ---
 
@@ -629,10 +629,9 @@ hub KV bucket, and the console rendered it as online/offline. It is gone and
 nothing replaced it on this side. A heartbeat travels over the very link whose
 failure it is meant to report, so a missing beat could not distinguish "edge box
 down" from "WAN down" from "agent crashed". The hub always knows which leaves it
-is holding, so the console asks the hub directly over its own in-account
-connection.
+is holding, so ask the hub, over any connection in the account.
 
-**If that console badge ever starts timing out for one organization and not
+**If that request times out for one organization and not
 another**, the cause is almost certainly this: in NATS a publish **DENY beats a
 publish ALLOW**. A `nats_roles` entry carrying `$SYS.>` in its publish deny list
 cannot reach the account-scoped endpoints no matter what its allow list says — and

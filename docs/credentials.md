@@ -134,16 +134,27 @@ Restart-Service agent
 
 ### FreeBSD
 
-Keep it in the service's own rc file, readable by root only. `/etc/rc.conf` is
-readable by every user:
+The installed rc.d script does not read `/etc/rc.conf` or `/etc/rc.conf.d/agent`,
+so a password set there never reaches the agent. Stop the
+service and run the agent once in the foreground as root, typing the password at
+the empty prompt:
 
 ```bash
-sudo sysrc -f /etc/rc.conf.d/agent agent_env="AGENT_PLATFORM_PASSWORD=your-password-here"
-sudo chmod 600 /etc/rc.conf.d/agent
+sudo service agent stop
 ```
 
 ```bash
-sudo service agent restart
+sudo -i
+stty -echo; read -r AGENT_PLATFORM_PASSWORD; stty echo
+export AGENT_PLATFORM_PASSWORD
+/usr/local/bin/agent -config /usr/local/etc/agent/config.yaml
+```
+
+When it has signed in, stop it with Ctrl+C and start the service, which uses the
+stored session:
+
+```bash
+sudo service agent start
 ```
 
 ---

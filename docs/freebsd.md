@@ -88,12 +88,18 @@ The `platform:` block is top level because three subsystems read it: this
 credential lifecycle, the [Nebula config source](nebula.md), and the
 [leaf bootstrap](leaf-node.md).
 
-Set the password before starting the agent. Keep it in the service's own rc
-file, readable by root only, not in `/etc/rc.conf`, which every user can read:
+The first sign-in needs the password. Before you start the service, run the agent
+once in the foreground as root, and type the password at the empty prompt:
 ```bash
-sudo sysrc -f /etc/rc.conf.d/agent agent_env="AGENT_PLATFORM_PASSWORD=your-password"
-sudo chmod 600 /etc/rc.conf.d/agent
+sudo -i
+stty -echo; read -r AGENT_PLATFORM_PASSWORD; stty echo
+export AGENT_PLATFORM_PASSWORD
+/usr/local/bin/agent -config /usr/local/etc/agent/config.yaml
 ```
+
+When `/usr/local/etc/agent/device.creds` exists, stop it with Ctrl+C. The service
+signs in with the stored session from then on. The installed rc.d script does not read `/etc/rc.conf` or `/etc/rc.conf.d/agent`,
+so a password set there never reaches the agent.
 
 See **[Platform Credentials Guide](credentials.md)** for full setup details, including removing the password after the first boot.
 
@@ -107,9 +113,6 @@ sudo /usr/local/bin/agent -service install
 
 # Verify rc.d script was created
 ls -la /usr/local/etc/rc.d/agent
-
-# Enable on boot
-sudo sysrc agent_enable="YES"
 
 # Start service
 sudo service agent start
@@ -318,17 +321,13 @@ sudo service agent stop
 sudo service agent restart
 ```
 
-### Enable/Disable on Boot
+### Start on Boot
+
+The service starts on boot once it is installed. The rc.d script does not read
+`agent_enable`. To stop it from starting on boot, uninstall the service:
 
 ```bash
-# Enable
-sudo sysrc agent_enable="YES"
-
-# Disable
-sudo sysrc agent_enable="NO"
-
-# Check status
-sysrc agent_enable
+sudo /usr/local/bin/agent -service uninstall
 ```
 
 ### Check Service Status
@@ -452,9 +451,6 @@ sudo tail -20 /var/log/agent/agent.log | grep version
 # Stop service
 sudo service agent stop
 
-# Disable service
-sudo sysrc agent_enable="NO"
-
 # Uninstall service
 sudo /usr/local/bin/agent -service uninstall
 
@@ -462,7 +458,6 @@ sudo /usr/local/bin/agent -service uninstall
 sudo rm /usr/local/bin/agent
 sudo rm -rf /usr/local/etc/agent
 sudo rm -rf /var/log/agent
-sudo rm /usr/local/etc/rc.d/agent
 ```
 
 ---
