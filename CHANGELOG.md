@@ -10,6 +10,11 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-28
+
+The FreeBSD service follows `rc.conf`. **On FreeBSD, reinstall the service once
+to get the new script.** Nothing changes on Linux or Windows.
+
 ### Fixed
 
 - **The FreeBSD service reads `rc.conf`.** The rc.d script that
@@ -972,7 +977,8 @@ Summarising the state at first tag rather than the path to it:
 - Releases are cut by goreleaser from a pushed `v*` tag. The makefile remains for
   local and development builds.
 
-[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.12.2...HEAD
+[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.12.3...HEAD
+[0.12.3]: https://github.com/stone-age-io/agent/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/stone-age-io/agent/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/stone-age-io/agent/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/stone-age-io/agent/compare/v0.11.1...v0.12.0
