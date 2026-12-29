@@ -72,7 +72,8 @@ platform serves it to any authenticated Thing and gates it on nothing:
 |---|---|
 | `code` | This thing's code |
 | `domain` | The leaf's JetStream domain — **the same string as `code`** |
-| `creds` | This thing's own NATS credential |
+| `creds` | This thing's own NATS credential. Empty for a device-held key |
+| `jwt` | The user JWT inside `creds`. For a device-held key, the agent builds the credential from it and its own seed |
 | `account_jwt` / `account_pub` | The organization's NATS account |
 | `operator_jwt` | The NATS operator |
 | `sys_account_jwt` / `sys_account_pub` | The `$SYS` account (see §2) |
@@ -579,7 +580,7 @@ a clean bill of health.
    code: "s01"
    platform:
      url: "https://platform.acme.io"
-     identity: "s01@things.acme.io"
+     identity: "s01@acme.thing.local"   # <code>@<org code>.thing.local
      password_env: "AGENT_PLATFORM_PASSWORD"
    nats:
      urls: ["nats://127.0.0.1:4222"]
@@ -636,8 +637,9 @@ another**, the cause is almost certainly this: in NATS a publish **DENY beats a
 publish ALLOW**. A `nats_roles` entry carrying `$SYS.>` in its publish deny list
 cannot reach the account-scoped endpoints no matter what its allow list says — and
 the symptom is a plain request timeout, with the real reason arriving
-asynchronously on the connection's error handler and never on the request. Deny
-`$SYS.REQ.SERVER.>` instead.
+asynchronously on the connection's error handler and never on the request. Remove
+the deny. A narrower deny on `$SYS.REQ.SERVER.>` lets the request through but adds
+nothing, because the account boundary already blocks those endpoints.
 
 ---
 

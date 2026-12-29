@@ -41,7 +41,7 @@ location: "hq"
 
 platform:
   url: "https://platform.example.com"
-  identity: "server-prod-01@things.example.com"
+  identity: "server-prod-01@acme.thing.local"   # <code>@<org code>.thing.local
   password_env: "AGENT_PLATFORM_PASSWORD"
   sync_interval: "24h"
 
