@@ -1,0 +1,48 @@
+# Installs and runs the service on real FreeBSD, in a VM on the runner. ci.yml only
+# type-checks the FreeBSD code. Run only when the service can have changed, because
+# booting a VM is slow and can fail for reasons of its own.
+name: FreeBSD service
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - cmd/agent/**
+      - go.mod
+      - .github/freebsd-service.sh
+      - .github/workflows/freebsd.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["13.5", "15.2"] # the oldest and the newest we support
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        run: CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -o agent-freebsd ./cmd/agent
+
+      # Pinned to a commit: a third party's action, which a moved tag could change.
+      - name: Install and run the service
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: ${{ matrix.release }}
+          copyback: false
+          run: sh .github/freebsd-service.sh

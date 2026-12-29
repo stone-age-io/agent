@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 
 	"github.com/kardianos/service"
 	"github.com/stone-age-io/agent/internal/agent"
@@ -77,6 +78,11 @@ func main() {
 			"OnFailureDelayDuration": "15s",
 			"OnFailureResetPeriod":   10,
 		},
+	}
+
+	// Only there: the same option replaces the init script of a SysV Linux.
+	if runtime.GOOS == "freebsd" {
+		svcConfig.Option["SysvScript"] = rcScript
 	}
 
 	prg := &program{

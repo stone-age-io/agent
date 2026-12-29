@@ -10,6 +10,16 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The FreeBSD service reads `rc.conf`.** The rc.d script that
+  `-service install` wrote ignored `/etc/rc.conf` and `/etc/rc.conf.d/agent`:
+  `agent_enable="NO"` did not keep the agent from starting, and a password set
+  there never reached it. Now both work, and `agent_env_file` names a root-only
+  file for the password. The service still starts on boot by default. **An
+  installed service keeps its old script until you reinstall it**: see
+  `docs/freebsd.md`.
+
 ## [0.12.2] - 2026-12-22
 
 A site that boots before its uplink keeps its Nebula overlay, and more of the
