@@ -429,6 +429,9 @@ sudo grep service /var/log/agent/agent.log
 
 ### Upgrade Agent Binary
 
+From v0.12.2 or earlier, also [reinstall the service](#upgrade-from-v0122-or-earlier)
+once.
+
 ```bash
 # Stop service
 sudo service agent stop
