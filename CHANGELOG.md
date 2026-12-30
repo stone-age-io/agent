@@ -10,6 +10,24 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+**On Windows, run the commands in
+[Lock down an existing installation](docs/windows.md#lock-down-an-existing-installation)
+once.** Nothing changes on Linux or FreeBSD.
+
+### Security
+
+- **On Windows, any local user could read the agent's secrets.** Credentials, the
+  session token, device-held keys and the Nebula config were written with mode
+  0600, which Windows ignores, so they inherited read access for every user from
+  `C:\ProgramData`. They are now readable only by SYSTEM, Administrators and the
+  file's owner. A file gets this the next time the agent writes it, so an existing
+  installation needs the commands above. If you run a separate `nats-server` for
+  a leaf node under another account, give that account read access to its
+  credentials file.
+- **The Windows guide left `C:\ProgramData\Agent` open to every local user**, who
+  could also add a script to its `Scripts` folder. The agent runs such a script as
+  SYSTEM when a `cmd.exec` request names it. The guide now locks the directory.
+
 ## [0.12.3] - 2026-12-28
 
 The FreeBSD service follows `rc.conf`. **On FreeBSD, reinstall the service once

@@ -44,7 +44,32 @@ $acl.AddAccessRule($rule)
 $rule = New-Object System.Security.AccessControl.FileSystemAccessRule("Administrators","FullControl","ContainerInherit,ObjectInherit","None","Allow")
 $acl.AddAccessRule($rule)
 Set-Acl $agentPath $acl
+
+# Lock the configuration directory to SYSTEM (S-1-5-18) and Administrators
+# (S-1-5-32-544). By default C:\ProgramData lets every local user read files in
+# it and add new ones.
+icacls $configPath /setowner "*S-1-5-32-544"
+icacls $configPath /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
 ```
+
+**Do not skip the last step.** The directory holds the device's credentials, and
+its `Scripts` folder holds scripts that the agent runs as SYSTEM.
+
+#### Lock down an existing installation
+
+Agent versions up to 0.12.3 were installed without that step. Run this once as
+Administrator:
+
+```powershell
+$configPath = "C:\ProgramData\Agent"
+icacls $configPath /setowner "*S-1-5-32-544" /T
+icacls $configPath /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+icacls "$configPath\*" /reset /T
+```
+
+Then check that you know every file in `Scripts`. If people you do not trust can
+sign in to the machine, also rotate the device's credentials, because they could
+read them before.
 
 ---
 

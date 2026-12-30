@@ -11,25 +11,21 @@ import (
 // mixture.
 //
 // perm is applied to the temp file before anything is written to it, so a secret
-// is never readable by anyone else. It is set with Chmod, so the umask does not
-// change it.
+// is never readable by anyone else. On Windows a perm of 0600 becomes an access
+// list (see createTemp).
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	tmp, err := createTemp(dir, perm)
 	if err != nil {
 		return fmt.Errorf("failed to create temp file: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) //nolint:errcheck // no-op once the rename succeeds
 
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close() // the chmod error is the one that matters
-		return fmt.Errorf("failed to set mode on %s: %w", tmpName, err)
-	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close() // the write error is the one that matters
 		return fmt.Errorf("failed to write %s: %w", tmpName, err)

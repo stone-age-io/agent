@@ -461,7 +461,8 @@ credential is fixed.
   one case where devices connect *in*
 
 **At Rest:**
-- `.creds`, the session file and device-held keys are written 0600
+- `.creds`, the session file and device-held keys are written 0600. On Windows
+  that is an access list for SYSTEM, Administrators and the file's owner
 - Keep `config.yaml` readable by root only (0600 on Linux and FreeBSD). It can
   hold a NATS token or password (`token` and `userpass` auth) and
   `observability.metrics_token`
