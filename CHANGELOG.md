@@ -10,6 +10,8 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-30
+
 **On Windows, run the commands in
 [Lock down an existing installation](docs/windows.md#lock-down-an-existing-installation)
 once.** Nothing changes on Linux or FreeBSD.
@@ -995,7 +997,8 @@ Summarising the state at first tag rather than the path to it:
 - Releases are cut by goreleaser from a pushed `v*` tag. The makefile remains for
   local and development builds.
 
-[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.12.3...HEAD
+[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/stone-age-io/agent/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/stone-age-io/agent/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/stone-age-io/agent/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/stone-age-io/agent/compare/v0.12.0...v0.12.1
