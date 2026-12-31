@@ -10,6 +10,8 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-30
+
 **If your config says `device_id`, rename it to `code` before you upgrade.** The
 agent does not start with the old name.
 
