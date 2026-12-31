@@ -73,6 +73,9 @@ release:
   github:
     owner: stone-age-io
     name: agent
+  # A tag with a suffix (v1.0.0-rc.1) is a GitHub prerelease. Without this it
+  # becomes the "Latest" download.
+  prerelease: auto
   header: |
     ## agent {{ .Tag }}
 
