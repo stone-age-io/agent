@@ -2,13 +2,22 @@
 
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html) — with the pre-1.0
-caveat that a minor version may break something. Pin what you deploy.
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0. Before
+that, a minor version could break something.
 
 History before `0.1.0` is not reconstructed here; `git log` is the record for
 that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
+
+**There is nothing to do.** The agent works as in v0.14.0.
+
+### Changed
+
+- **From 1.0, what the agent sends, accepts and
+  reads from its config stays stable.** [Stability](https://github.com/stone-age-io/platform-docs/blob/main/docs/stability.md) lists
+  the surfaces. A minor or patch release only adds to them, and only a major
+  release removes or changes one. A security fix is the one exception.
 
 ## [0.14.0] - 2026-12-30
 
@@ -1007,7 +1016,8 @@ Summarising the state at first tag rather than the path to it:
 - Releases are cut by goreleaser from a pushed `v*` tag. The makefile remains for
   local and development builds.
 
-[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/stone-age-io/agent/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/stone-age-io/agent/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/stone-age-io/agent/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/stone-age-io/agent/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/stone-age-io/agent/compare/v0.12.1...v0.12.2

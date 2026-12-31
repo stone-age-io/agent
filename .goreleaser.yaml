@@ -94,8 +94,12 @@ release:
     Example configs for each OS are in `configs/`, and the install guides are in
     `docs/`.
   footer: |
-    Pre-1.0: treat a minor version as potentially breaking, and pin what you
-    deploy.
+    {{ if .Prerelease }}**This is a release candidate, for testing.** Only bug fixes go in between it
+    and the final version. The install guides stay on the newest final release.
+    Please [report what breaks](https://github.com/stone-age-io/agent/issues).{{ else }}[Stability](https://github.com/stone-age-io/platform-docs/blob/main/docs/stability.md)
+    lists what stays the same for all of 1.x.{{ end }}
+
+    What changed is in the [CHANGELOG](https://github.com/stone-age-io/agent/blob/{{ .Tag }}/CHANGELOG.md).
 
     **This replaces `leaf-sync`,** which used to be released from the
     [platform](https://github.com/stone-age-io/platform) repo. Its leaf-node
