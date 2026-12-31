@@ -210,7 +210,7 @@ sudo service agent start
 
 ```yaml
 # Agent Identity
-code: "server-prod-01"    # Identity token used in NATS subjects (legacy key: device_id)
+code: "server-prod-01"    # Identity token used in NATS subjects
 location: "hq"            # Optional deployment location, carried in telemetry payloads
 
 # stone-age.io platform (optional). One home for the platform relationship:

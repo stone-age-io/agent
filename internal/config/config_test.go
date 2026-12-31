@@ -864,68 +864,6 @@ func TestValidateLocation(t *testing.T) {
 	}
 }
 
-// TestLoadLegacyDeviceID tests that the legacy device_id config key is
-// accepted as a fallback for code
-func TestLoadLegacyDeviceID(t *testing.T) {
-	tests := []struct {
-		name     string
-		yaml     string
-		wantCode string
-	}{
-		{
-			name: "device_id falls back to code",
-			yaml: `
-device_id: "legacy-device"
-`,
-			wantCode: "legacy-device",
-		},
-		{
-			name: "code takes precedence over device_id",
-			yaml: `
-code: "new-code"
-device_id: "legacy-device"
-`,
-			wantCode: "new-code",
-		},
-		{
-			name: "code alone",
-			yaml: `
-code: "new-code"
-`,
-			wantCode: "new-code",
-		},
-	}
-
-	base := `
-nats:
-  urls: ["nats://localhost:4222"]
-  auth:
-    type: "none"
-tasks:
-  service_check:
-    enabled: false
-commands:
-  scripts_directory: ""
-`
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(path, []byte(tt.yaml+base), 0644); err != nil {
-				t.Fatalf("failed to write config: %v", err)
-			}
-
-			cfg, err := Load(path)
-			if err != nil {
-				t.Fatalf("Load() error = %v", err)
-			}
-			if cfg.Code != tt.wantCode {
-				t.Errorf("Load() code = %q, want %q", cfg.Code, tt.wantCode)
-			}
-		})
-	}
-}
-
 // A config written for exporter mode still loads after its removal. The keys
 // are ignored rather than rejected: nothing used the mode, the builtin
 // collector publishes the same payload, and refusing to start would take an
@@ -1431,5 +1369,16 @@ nats:
 	}
 	if cfg.Commands.ScriptsDirectory != "" {
 		t.Errorf("scripts_directory = %q, want empty (no scripts)", cfg.Commands.ScriptsDirectory)
+	}
+}
+
+// The old key is refused by name: "code is required" would not say what to do.
+func TestLoadRefusesDeviceID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("code: \"new\"\ndevice_id: \"old\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "rename it to code") {
+		t.Errorf("Load() error = %v, want one that says to rename device_id to code", err)
 	}
 }

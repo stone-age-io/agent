@@ -348,6 +348,14 @@ The point is edge autonomy: a site whose uplink drops keeps writing reported sta
 locally and catches the hub up when the link returns, while still reading the
 last-known desired state from its local mirror.
 
+### Sites trust each other with the twin
+
+All sites share one `twin` bucket at the hub, and the relay copies every key it
+finds. So a device set up with another device's code overwrites that device's
+reported state at the hub, and so can anyone who controls a gateway. The sites of
+one organization trust each other with the twin. Put sites that must not into
+separate organizations.
+
 ### A bucket belongs to one list
 
 A bucket named in both directions has two writers, and two writers oscillate

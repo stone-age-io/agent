@@ -10,6 +10,14 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
+**If your config says `device_id`, rename it to `code` before you upgrade.** The
+agent does not start with the old name.
+
+### Removed
+
+- **`device_id`, the old name of `code`.** The agent refuses it and says what to
+  rename.
+
 ## [0.13.0] - 2026-12-30
 
 **On Windows, run the commands in

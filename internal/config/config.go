@@ -19,7 +19,7 @@ const authPlatform = "platform"
 
 // Config represents the complete agent configuration
 type Config struct {
-	Code          string              `mapstructure:"code"`     // Agent identity token used in NATS subjects (was: device_id)
+	Code          string              `mapstructure:"code"`     // Agent identity token used in NATS subjects
 	Location      string              `mapstructure:"location"` // Optional deployment location, carried in telemetry payloads
 	SubjectPrefix string              `mapstructure:"subject_prefix"`
 	Platform      PlatformConfig      `mapstructure:"platform"`
@@ -294,9 +294,9 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config: %w", err)
 	}
 
-	// Accept the legacy device_id key as a fallback for code
-	if !v.IsSet("code") && v.IsSet("device_id") {
-		v.Set("code", v.GetString("device_id"))
+	// Refused by name: "code is required" would not say what to change.
+	if v.IsSet("device_id") {
+		return nil, fmt.Errorf("device_id is no longer read: rename it to code")
 	}
 
 	// Unmarshal into struct
