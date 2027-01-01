@@ -57,7 +57,7 @@ func runServer(t *testing.T, agentSubscribe []string) string {
 // startAgent registers the command service the way agent.New does, on a
 // client connected as the "agent" user. No command is allowlisted, so cmd.exec
 // refuses everything -- which is the error path these tests want.
-func startAgent(t *testing.T, url string) *Client {
+func startAgent(t *testing.T, url string, edit ...func(*config.Config)) *Client {
 	t.Helper()
 
 	cfg := &config.Config{
@@ -72,6 +72,9 @@ func startAgent(t *testing.T, url string) *Client {
 			DrainTimeout:  time.Second,
 		},
 		Commands: config.CommandsConfig{Timeout: 5 * time.Second},
+	}
+	for _, f := range edit {
+		f(cfg)
 	}
 
 	client, err := NewClient(&cfg.NATS, "agent-"+cfg.Code, zap.NewNop())

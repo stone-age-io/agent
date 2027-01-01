@@ -524,6 +524,11 @@ command never started: it was refused, couldn't be found, or was killed by
 `commands.timeout`. A timed-out command still returns whatever it printed
 before it was killed.
 
+A reply must fit in one NATS message, 1 MB by default (`max_payload` on the
+server). Longer output keeps its start and its end, with
+`[output truncated: … bytes shown]` between them. Shortened output is always a
+string, so a script that prints JSON should stay well under the limit.
+
 ---
 
 ## Security Considerations

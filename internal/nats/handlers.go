@@ -554,15 +554,37 @@ func (h *CommandHandlers) handleLeafRefresh(msg micro.Request) {
 // type here is plain strings and numbers, so this should never be sent.
 var marshalFailure = []byte(`{"status":"error","error":"internal marshal failure"}`)
 
-// reply sends v as a successful command reply.
-func (h *CommandHandlers) reply(req micro.Request, v any) {
+// replyHeadroom is what a reply body leaves free under the server's max_payload,
+// which counts the error headers too.
+const replyHeadroom = 4096
+
+// maxReplyBody is the largest reply body this connection can send. The server
+// announces max_payload on every connect, so it is read per reply.
+func (h *CommandHandlers) maxReplyBody() int {
+	return int(h.natsClient.conn.MaxPayload()) - replyHeadroom
+}
+
+// reply sends v as a successful command reply, and reports whether it did.
+//
+// A body over the server's max_payload cannot be sent at all, and the caller would
+// see only a timeout, so it gets an error that says so.
+func (h *CommandHandlers) reply(req micro.Request, v any) bool {
 	body, err := json.Marshal(v)
 	if err != nil {
 		h.logger.Error("Failed to marshal command reply", zap.String("subject", req.Subject()), zap.Error(err))
 		h.send(req, req.Error(codeInternal, "internal marshal failure", marshalFailure))
-		return
+		return false
+	}
+	if limit := h.maxReplyBody(); len(body) > limit {
+		h.logger.Warn("Command reply is too large to send",
+			zap.String("subject", req.Subject()),
+			zap.Int("bytes", len(body)),
+			zap.Int("limit", limit))
+		h.respondError(req, codeInternal, fmt.Sprintf("reply too large: %d bytes, limit %d; ask for less", len(body), limit))
+		return false
 	}
 	h.send(req, req.Respond(body))
+	return true
 }
 
 // fail sends v as an error reply: the JSON body plus the Nats-Service-Error
@@ -704,15 +726,18 @@ func (h *CommandHandlers) handleLogFetch(msg micro.Request) {
 		return
 	}
 
-	h.taskExecutor.RecordCommandSuccess()
-
-	h.reply(msg, logFetchResponse{
+	if !h.reply(msg, logFetchResponse{
 		Status:     "success",
 		LogPath:    req.LogPath,
 		Lines:      lines,
 		TotalLines: len(lines),
 		TS:         utils.NowRFC3339(),
-	})
+	}) {
+		h.taskExecutor.RecordCommandError(fmt.Errorf("log reply for %s could not be sent", req.LogPath))
+		return
+	}
+
+	h.taskExecutor.RecordCommandSuccess()
 
 	h.logger.Info("Log fetch succeeded",
 		zap.String("path", req.LogPath),
@@ -741,7 +766,7 @@ func (h *CommandHandlers) handleCustomExec(msg micro.Request) {
 		h.config.Commands.ScriptsDirectory,
 		h.config.Commands.Timeout,
 	)
-	response := execResponse(req.Command, output, exitCode, err)
+	response := fitExecResponse(execResponse(req.Command, output, exitCode, err), output, h.maxReplyBody())
 	if err != nil {
 		h.taskExecutor.RecordCommandError(err)
 		h.fail(msg, codeInternal, err.Error(), response)
@@ -774,6 +799,26 @@ func execResponse(command, output string, exitCode int, err error) customExecRes
 		resp.Output = encodeOutput(output)
 	}
 	return resp
+}
+
+// fitExecResponse shortens the output of a reply that would not fit in limit
+// bytes. The command has already run, so its status and exit code must arrive
+// whatever it printed.
+//
+// It keeps the start and the end, because combineOutput puts stderr last. Shortened
+// output is always a string, even if the whole was JSON. The loop is there because
+// JSON escaping makes the encoded size hard to predict.
+func fitExecResponse(resp customExecResponse, output string, limit int) customExecResponse {
+	for keep := len(output); ; {
+		body, err := json.Marshal(resp)
+		if err != nil || len(body) <= limit || keep == 0 {
+			return resp
+		}
+		keep = min(keep*limit/len(body), keep-1) * 9 / 10
+		half := keep / 2
+		resp.Output, _ = json.Marshal(fmt.Sprintf("%s\n[output truncated: %d of %d bytes shown]\n%s",
+			output[:half], 2*half, len(output), output[len(output)-half:]))
+	}
 }
 
 // encodeOutput embeds output that is valid JSON as JSON, so a script that

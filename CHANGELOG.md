@@ -10,7 +10,15 @@ that period, and this file starts where the versioned releases do.
 
 ## [Unreleased]
 
-**There is nothing to do.** The agent works as in v0.14.0.
+**There is nothing to do.**
+
+### Fixed
+
+- **A command reply over the server's `max_payload` (1 MB by default) never
+  arrived.** The caller saw a timeout, and the agent counted a success. `cmd.exec`
+  now shortens the output to fit and marks the cut, and always returns the
+  status and exit code. `cmd.logs` returns an error that gives the size and the limit:
+  ask for fewer `lines`.
 
 ### Changed
 
